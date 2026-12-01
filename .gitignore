@@ -1,0 +1,24 @@
+# Windows PowerShell specific
+*.ps1.bak
+*.pssc
+*.psmd
+*.ps1xml
+*.ps1.psd1
+*.psb1
+*.ps1anv
+*.ps1htt
+*.edc
+*.ps1.psm1
+
+# Compiled scripts (if using PSScriptAnalyzer or similar)
+*.dll
+*.pdb
+
+# OS files
+Thumbs.db
+ehthumbs.db
+Desktop.ini
+
+# Temporary files
+Temp/
+*.tmp
