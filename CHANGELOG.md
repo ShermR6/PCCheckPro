@@ -1,5 +1,13 @@
 # Changelog
 
+## [3.2.0] - 2026-11-30
+
+### Added
+- DMA protection cross-check. Reads whether the IOMMU (Intel VT-d / AMD-Vi) is on straight from the BIOS's ACPI tables, plus Kernel DMA Protection, VBS, Memory Integrity, Secure Boot, CPU virtualization, TPM, the vulnerable-driver blocklist and the DMA device policy. Weighs them against DMA traces found elsewhere in the scan.
+- Hardware history: PCIe and input-box USB devices that were connected before but not during the check, with dates.
+- Downloads, present and past: browser download history for Chrome, Edge, Brave, Vivaldi, Opera and Firefox (including leftovers after history was cleared), "downloaded from the internet" marks on files, and registry Open/Save dialog history. Each entry shows the source site and whether the file still exists.
+- Registry history: Run box, Explorer address bar, and Open/Save dialog folders per program.
+
 ## [3.1.0] - 2026-11-30
 
 ### Added

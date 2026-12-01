@@ -1,5 +1,5 @@
 <#
-    PC Check Pro v3.1.0
+    PC Check Pro v3.2.0
     Read-only cheat, DMA and macro-box trace checker for Windows 10 and 11.
 
     Run it in PowerShell (it asks to elevate if needed):
@@ -18,7 +18,7 @@
 #>
 
 $script:PCC = @{
-    Version  = '3.1.0'
+    Version  = '3.2.0'
     Url      = 'https://raw.githubusercontent.com/ShermR6/PCCheckPro/main/PCCheckPro.ps1'
     SelfPath = $PSCommandPath
     UploadUrl = 'https://pccheck-reports.vercel.app/api/upload'
@@ -78,6 +78,7 @@ $script:InputBoxVids = @{
     '16C0' = 'Teensy / V-USB'
 }
 
+$script:RunnableExtRx = '(?i)\.(exe|dll|sys|msi|bat|cmd|ps1|vbs|js|jar|ahk|lua|py|scr|com|reg|zip|rar|7z|tar|gz|iso|bin|bit|tlscan)$'
 $script:InstallerRx = '(?i)setup|install|update|uninst|unins\d|redist|vc_redist|dotnet|ndp\d|patch|bootstrap|\.tmp$|chrome|firefox|discord|steam|epic|battle\.net|riot|ubisoft|nvidia|amd|driver'
 $script:SevRank   = @{ Critical = 0; High = 1; Medium = 2; Low = 3; Info = 4 }
 $script:SevPoints = @{ Critical = 40; High = 20; Medium = 8; Low = 3; Info = 0 }
@@ -839,6 +840,424 @@ function Get-PCCAccounts {
 }
 
 # ---------------------------------------------------------------------------
+# Hardware history, DMA protection (BIOS / firmware), downloads
+# ---------------------------------------------------------------------------
+
+function Initialize-PCCFirmwareApi {
+    if ('PCC.Fw' -as [type]) { return }
+    Add-Type -Namespace PCC -Name Fw -MemberDefinition @'
+[DllImport("kernel32.dll")]
+public static extern uint EnumSystemFirmwareTables(uint FirmwareTableProviderSignature, byte[] pFirmwareTableEnumBuffer, uint BufferSize);
+[DllImport("kernel32.dll")]
+public static extern bool GetFirmwareType(out int FirmwareType);
+[DllImport("ntdll.dll")]
+public static extern int NtQuerySystemInformation(int SystemInformationClass, byte[] SystemInformation, int SystemInformationLength, out int ReturnLength);
+'@
+}
+
+# Windows keeps every device it has ever seen. A DMA card or KMBox that was
+# unplugged before the check is still listed, with arrival / removal dates.
+function Get-PCCDeviceHistory {
+    $rows = New-Object System.Collections.Generic.List[object]
+    foreach ($d in @(Get-PnpDevice -ErrorAction Stop)) {
+        if ($d.Present) { continue }
+        $id = [string]$d.InstanceId
+        $isPci = $id -like 'PCI\*'
+        $vid = ''; $ven = ''
+        if ($id -match 'VID_([0-9A-F]{4})') { $vid = $Matches[1] }
+        if ($id -match 'VEN_([0-9A-F]{4})') { $ven = $Matches[1] }
+        $name = [string]$d.FriendlyName
+        $hit = Get-PCCKeywordHit $name
+        if (-not ($isPci -or $hit -or ($id -like 'USB\*' -and $script:InputBoxVids.ContainsKey($vid)))) { continue }
+
+        $props = @{}
+        foreach ($p in Get-PnpDeviceProperty -InstanceId $id -KeyName 'DEVPKEY_Device_FirstInstallDate', 'DEVPKEY_Device_LastArrivalDate', 'DEVPKEY_Device_LastRemovalDate' -ErrorAction SilentlyContinue) {
+            if ($p.Data -is [datetime]) { $props[$p.KeyName] = $p.Data }
+        }
+        $first = $props['DEVPKEY_Device_FirstInstallDate']
+        $last = $props['DEVPKEY_Device_LastArrivalDate']
+        $removed = $props['DEVPKEY_Device_LastRemovalDate']
+        $when = if ($removed) { $removed } elseif ($last) { $last } else { $first }
+        $ev = "$name [$id]"
+        $note = ''
+        if ($isPci -and $ven -eq '10EE') {
+            $note = 'Xilinx FPGA'
+            Add-PCCFinding 'Critical' 'Hardware history' 'A Xilinx FPGA was plugged into PCIe (not connected now)' $ev `
+                'Nearly every DMA cheat card is a Xilinx FPGA board. Pulling it out before a check is common.' $when
+        } elseif ($isPci -and ($ven -eq '1172' -or $ven -eq '1204' -or $ven -eq '1D0F')) {
+            $note = 'FPGA vendor'
+            Add-PCCFinding 'High' 'Hardware history' 'An FPGA-vendor PCIe device was plugged in (not connected now)' $ev 'FPGA boards can be used as DMA cheat cards.' $when
+        } elseif ($hit) {
+            $note = $hit.Label
+            Add-PCCFinding 'Critical' 'Hardware history' "A device matching '$($hit.Match)' was connected before" $ev $hit.Label $when
+        } elseif ($vid -eq '0403' -and $id -match 'PID_601F') {
+            $note = 'FT601 (DMA card data link)'
+            Add-PCCFinding 'High' 'Hardware history' 'An FTDI FT601 USB 3.0 bridge was connected before' $ev 'The FT601 is the USB data link on most DMA cheat cards.' $when
+        } elseif ($script:InputBoxVids.ContainsKey($vid)) {
+            $note = $script:InputBoxVids[$vid]
+            Add-PCCFinding 'Low' 'Hardware history' 'A microcontroller / USB-serial device was connected before' $ev `
+                "$note. Used to build KMBox / Makcu / Arduino spoofers, and by hobby boards." $when
+        } elseif ($isPci -and $removed -and $removed -gt $script:Cutoff) {
+            $note = 'removed recently'
+            Add-PCCFinding 'Low' 'Hardware history' 'A PCIe device was removed recently' $ev `
+                'Normal after a hardware swap. A DMA card pulled before a check also shows up here.' $removed
+        }
+        $type = if ($isPci) { 'PCIe' } else { 'USB' }
+        $rows.Add([pscustomobject]@{ Name = $name; Type = $type; FirstSeen = $first; LastConnected = $last; Removed = $removed; Note = $note; ID = $id })
+    }
+    $script:Data.DeviceHistory = @($rows | Sort-Object @{ E = { if ($_.LastConnected) { $_.LastConnected } else { [datetime]::MinValue } } } -Descending)
+}
+
+# Cross-references the BIOS / Windows settings a DMA cheat needs (IOMMU off,
+# VBS off, protections relaxed) with DMA traces found by the other checks.
+function Get-PCCDmaProtection {
+    Initialize-PCCFirmwareApi
+    $p = [ordered]@{}
+    $hklm = [Microsoft.Win32.Registry]::LocalMachine
+
+    # The BIOS only publishes an IOMMU ACPI table (Intel DMAR / AMD IVRS) when
+    # VT-d / AMD-Vi is enabled, so this reads the BIOS setting directly.
+    $tables = @()
+    try {
+        $size = [PCC.Fw]::EnumSystemFirmwareTables(0x41435049, $null, 0)
+        if ($size -gt 0) {
+            $buf = New-Object byte[] $size
+            [void][PCC.Fw]::EnumSystemFirmwareTables(0x41435049, $buf, $size)
+            for ($i = 0; $i + 4 -le $buf.Length; $i += 4) { $tables += [Text.Encoding]::ASCII.GetString($buf, $i, 4) }
+        }
+    } catch { }
+    $dmar = $tables -contains 'DMAR'
+    $ivrs = $tables -contains 'IVRS'
+
+    $dg = $null
+    try { $dg = Get-CimInstance -Namespace root\Microsoft\Windows\DeviceGuard -ClassName Win32_DeviceGuard -ErrorAction Stop } catch { }
+    $dgDma = $dg -and (@($dg.AvailableSecurityProperties) -contains 3)
+
+    $iommu = if ($dmar -or $ivrs -or $dgDma) { 'on' } elseif ($tables.Count -gt 0) { 'OFF' } else { 'unknown' }
+    $iommuName = if ($ivrs) { 'AMD-Vi (IVRS table present)' } elseif ($dmar) { 'Intel VT-d (DMAR table present)' } elseif ($dgDma) { 'reported by Windows' } else { 'BIOS publishes no IOMMU table' }
+    $p.IOMMU = "$iommu - $iommuName"
+
+    $kdma = 'unknown'
+    try {
+        $b = New-Object byte[] 1; $rl = 0
+        if ([PCC.Fw]::NtQuerySystemInformation(202, $b, 1, [ref]$rl) -eq 0) { $kdma = if ($b[0] -ne 0) { 'on' } else { 'off (normal on most desktops)' } }
+    } catch { }
+    $p.KernelDmaProtection = $kdma
+    $p.VirtualizationBasedSecurity = if (-not $dg) { 'unknown' } elseif ($dg.VirtualizationBasedSecurityStatus -eq 2) { 'running' } else { 'off' }
+    $p.MemoryIntegrity = if (-not $dg) { 'unknown' } elseif (@($dg.SecurityServicesRunning) -contains 2) { 'running' } else { 'off' }
+
+    $ft = 0
+    try { [void][PCC.Fw]::GetFirmwareType([ref]$ft) } catch { }
+    $p.BootMode = switch ($ft) { 1 { 'Legacy BIOS / CSM' } 2 { 'UEFI' } default { 'unknown' } }
+    try { $p.SecureBoot = if (Confirm-SecureBootUEFI -ErrorAction Stop) { 'on' } else { 'OFF' } }
+    catch { $p.SecureBoot = if ($ft -eq 1) { 'not available (legacy BIOS)' } else { 'unknown (needs admin)' } }
+    try {
+        $cpu = Get-CimInstance Win32_Processor | Select-Object -First 1
+        $cs = Get-CimInstance Win32_ComputerSystem
+        $p.CpuVirtualization = if ($cs.HypervisorPresent) { 'on (hypervisor running)' } elseif ($cpu.VirtualizationFirmwareEnabled) { 'on' } else { 'OFF in BIOS' }
+    } catch { }
+    try {
+        $bios = Get-CimInstance Win32_BIOS
+        $p.BIOS = "$($bios.Manufacturer) $($bios.SMBIOSBIOSVersion) ($($bios.ReleaseDate.ToString('yyyy-MM-dd')))"
+    } catch { }
+    if ($script:IsAdmin) {
+        try {
+            $tpm = Get-Tpm -ErrorAction Stop
+            $p.TPM = if ($tpm.TpmPresent -and $tpm.TpmReady) { 'ready' } elseif ($tpm.TpmPresent) { 'present, not ready' } else { 'OFF / missing' }
+        } catch { }
+    }
+
+    $policy = Get-PCCRegValue $hklm 'SOFTWARE\Policies\Microsoft\Windows\Kernel DMA Protection' 'DeviceEnumerationPolicy'
+    $p.DmaDevicePolicy = switch ($policy) { 0 { 'block all (strict)' } 2 { 'ALLOW ALL' } default { 'default' } }
+    $blocklist = Get-PCCRegValue $hklm 'SYSTEM\CurrentControlSet\Control\CI\Config' 'VulnerableDriverBlocklistEnable'
+    $p.VulnerableDriverBlocklist = if ($blocklist -eq 0) { 'OFF' } else { 'on' }
+    $vbsPolicy = Get-PCCRegValue $hklm 'SYSTEM\CurrentControlSet\Control\DeviceGuard' 'EnableVirtualizationBasedSecurity'
+    if ($vbsPolicy -eq 0) { $p.VbsPolicy = 'disabled in registry' }
+    if ($script:IsAdmin) {
+        $bcd = (& bcdedit.exe /enum '{current}' 2>$null) -join "`n"
+        if ($bcd -match '(?im)^hypervisorlaunchtype\s+(\S+)') { $p.HypervisorLaunch = $Matches[1] }
+        if ($bcd -match '(?im)^nx\s+(\S+)') { $p.DEP = $Matches[1] }
+    }
+
+    if ($policy -eq 2) {
+        Add-PCCFinding 'Medium' 'DMA protection' 'Kernel DMA Protection policy set to allow all devices' 'DeviceEnumerationPolicy = 2' `
+            'Someone changed this on purpose. It lets DMA-capable devices work even where Windows would block them.'
+    }
+    if ($blocklist -eq 0) {
+        Add-PCCFinding 'Medium' 'DMA protection' "Microsoft's vulnerable driver blocklist is turned off" 'VulnerableDriverBlocklistEnable = 0' `
+            'The blocklist stops drivers like iqvw64e.sys that cheat loaders (kdmapper) abuse. Turning it off is a common cheat setup step.'
+    }
+    if ($p.DEP -match '(?i)AlwaysOff') {
+        Add-PCCFinding 'Medium' 'DMA protection' 'Data Execution Prevention is forced off' "bcdedit nx $($p.DEP)" 'Rare on a normal PC. Some loaders need it.'
+    }
+    if ($vbsPolicy -eq 0 -and $p.VirtualizationBasedSecurity -eq 'off') {
+        Add-PCCFinding 'Low' 'DMA protection' 'Virtualization-based security is disabled in the registry' 'DeviceGuard EnableVirtualizationBasedSecurity = 0' `
+            'Often done for FPS. It also removes the protection that stops kernel cheats.'
+    }
+
+    $off = New-Object System.Collections.Generic.List[string]
+    if ($iommu -eq 'OFF') { $off.Add('IOMMU / VT-d off in BIOS') }
+    if ($p.VirtualizationBasedSecurity -eq 'off') { $off.Add('VBS off') }
+    if ($p.MemoryIntegrity -eq 'off') { $off.Add('Memory Integrity off') }
+    if ($policy -eq 2) { $off.Add('DMA device policy allow-all') }
+    if ($blocklist -eq 0) { $off.Add('driver blocklist off') }
+    $p.ProtectionsOff = if ($off.Count) { $off -join ', ' } else { 'none' }
+
+    $dmaRx = '(?i)fpga|xilinx|ft601|pcileech|memprocfs|leechcore|tlscan|telescan|(?<![a-z])dma(?![a-z])'
+    $signals = @($script:Findings | Where-Object {
+        $_.Category -ne 'DMA protection' -and $_.Severity -ne 'Info' -and
+        ("$($_.Title) $($_.Evidence)" -match $dmaRx -or ($_.Category -like 'Hardware*' -and $_.Title -match 'PCIe'))
+    })
+    $strong = @($signals | Where-Object { $_.Severity -in 'Critical', 'High', 'Medium' })
+    $p.DmaTracesFound = $signals.Count
+    $traceText = (@($signals | Select-Object -First 3 | ForEach-Object { $_.Title }) -join '; ')
+
+    if ($iommu -eq 'OFF') {
+        if ($strong.Count -gt 0) {
+            Add-PCCFinding 'High' 'DMA protection' 'IOMMU is off in BIOS and DMA traces were found' "$($off -join ', '). Traces: $traceText" `
+                'A DMA card can only read game memory freely when the IOMMU (Intel VT-d / AMD-Vi) is off. Together with the traces, this is the classic DMA setup.'
+        } elseif ($signals.Count -gt 0) {
+            Add-PCCFinding 'Medium' 'DMA protection' 'IOMMU is off in BIOS and there are minor PCIe oddities' "$($off -join ', '). Seen: $traceText" `
+                'Each item alone is common. Together they are worth asking about.'
+        } elseif ($off.Count -ge 3) {
+            Add-PCCFinding 'Medium' 'DMA protection' 'Every DMA protection on this PC is off' ($off -join ', ') `
+                'This is how DMA cheat setups are configured. Many gaming PCs ship with some of these off, so ask before assuming anything.'
+        } else {
+            Add-PCCFinding 'Low' 'DMA protection' 'IOMMU (Intel VT-d / AMD-Vi) is off in BIOS' $iommuName `
+                'With the IOMMU off, any PCIe card can read all memory, which DMA cheats rely on. Many boards ship with it off.'
+        }
+    }
+    $script:Data.DmaProtection = $p
+}
+
+$script:KnownFolderGuids = @{
+    '20d04fe0-3aea-1069-a2d8-08002b30309d' = ''
+    '374de290-123f-4565-9164-39c4925e467b' = (Join-Path $env:USERPROFILE 'Downloads')
+    '088e3905-0323-4b02-9826-5d99428e115f' = (Join-Path $env:USERPROFILE 'Downloads')
+    'b4bfcc3a-db2c-424c-b029-7fe99a87c641' = [Environment]::GetFolderPath('Desktop')
+    'd3162b92-9365-467a-956b-92703aca08af' = [Environment]::GetFolderPath('MyDocuments')
+    'f42ee2d3-909f-4907-8871-4c22fc0bf756' = [Environment]::GetFolderPath('MyDocuments')
+    '59031a47-3f72-44a7-89c5-5595fe6b30ee' = $env:USERPROFILE
+    '018d5c66-4533-4307-9b53-224de2ed1fe6' = $env:OneDrive
+}
+
+function Get-PCCUtf16At {
+    param([byte[]]$B, [int]$Start, [int]$End)
+    $sb = New-Object System.Text.StringBuilder
+    for ($i = $Start; $i + 1 -lt $End; $i += 2) {
+        $c = [int]$B[$i] -bor ([int]$B[$i + 1] -shl 8)
+        if ($c -eq 0) { break }
+        if ($c -lt 32) { return '' }
+        [void]$sb.Append([char]$c)
+    }
+    return $sb.ToString()
+}
+
+# Shell item ID list (how the registry stores paths) -> path text. Handles
+# known-folder roots, drive letters and file/folder entries, taking the long
+# name from each entry's BEEF0004 extension block.
+function Convert-PCCPidl {
+    param([byte[]]$B, [int]$Offset = 0)
+    $parts = New-Object System.Collections.Generic.List[string]
+    $pos = $Offset
+    while ($pos + 2 -le $B.Length) {
+        $cb = [BitConverter]::ToUInt16($B, $pos)
+        if ($cb -eq 0 -or $pos + $cb -gt $B.Length) { break }
+        $end = $pos + $cb
+        $type = $B[$pos + 2]
+        if (($type -eq 0x1F -or $type -eq 0x2E) -and $cb -ge 20) {
+            $g = (New-Object Guid (, [byte[]]$B[($pos + 4)..($pos + 19)])).ToString()
+            if ($script:KnownFolderGuids.ContainsKey($g)) {
+                $kf = $script:KnownFolderGuids[$g]
+                if ($kf) { $parts.Clear(); $parts.Add($kf) }
+            }
+        } elseif (($type -band 0x70) -eq 0x20) {
+            $s = [Text.Encoding]::ASCII.GetString($B, $pos + 3, [Math]::Min(3, $cb - 3))
+            if ($s -match '^[A-Za-z]:') { $parts.Clear(); $parts.Add($s.Substring(0, 2)) }
+        } elseif (($type -band 0x70) -eq 0x30) {
+            $name = ''
+            for ($i = $pos + 4; $i + 8 -le $end; $i += 2) {
+                if ($B[$i + 4] -eq 0x04 -and $B[$i + 5] -eq 0x00 -and $B[$i + 6] -eq 0xEF -and $B[$i + 7] -eq 0xBE) {
+                    $ver = [BitConverter]::ToUInt16($B, $i + 2)
+                    $off = if ($ver -ge 9) { 46 } elseif ($ver -eq 8) { 42 } elseif ($ver -eq 7) { 38 } else { 20 }
+                    $name = Get-PCCUtf16At $B ($i + $off) $end
+                    break
+                }
+            }
+            if (-not $name -and $cb -gt 14) {
+                $name = ([Text.Encoding]::ASCII.GetString($B, $pos + 14, [Math]::Min(64, $cb - 14)) -split "`0")[0]
+            }
+            if ($name) { $parts.Add($name) }
+        }
+        $pos = $end
+    }
+    if ($parts.Count -eq 0) { return '' }
+    $out = $parts[0]
+    for ($i = 1; $i -lt $parts.Count; $i++) { $out = $out.TrimEnd('\') + '\' + $parts[$i] }
+    return $out
+}
+
+function Read-PCCSharedFile {
+    param([string]$Path, [long]$Max = 200MB)
+    try {
+        $fs = [IO.File]::Open($Path, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]'ReadWrite, Delete')
+        try {
+            if ($fs.Length -eq 0 -or $fs.Length -gt $Max) { return $null }
+            $buf = New-Object byte[] $fs.Length
+            $read = 0
+            while ($read -lt $buf.Length) {
+                $n = $fs.Read($buf, $read, $buf.Length - $read)
+                if ($n -le 0) { break }
+                $read += $n
+            }
+            return , $buf
+        } finally { $fs.Close() }
+    } catch { return $null }
+}
+
+# Downloads, present and past: browser download history (including rows left
+# behind after history was cleared), the "downloaded from the internet" mark on
+# files still on disk, and the registry's Open/Save dialog history.
+function Get-PCCDownloads {
+    $rows = New-Object System.Collections.Generic.List[object]
+    $byPath = @{}
+    $add = {
+        param($When, [string]$File, [string]$Source, [string]$Origin)
+        if (-not $File) { return }
+        $key = $File.ToLowerInvariant()
+        $r = $byPath[$key]
+        if (-not $r) {
+            $r = [pscustomobject]@{ When = $null; File = $File; Source = ''; Origin = ''; OnDisk = ''; Flag = '' }
+            $byPath[$key] = $r
+            $rows.Add($r)
+        }
+        if ($When -is [datetime] -and ($null -eq $r.When -or $When -gt $r.When)) { $r.When = $When }
+        if ($Source -and -not $r.Source) { $r.Source = $Source }
+        if ($r.Origin -notlike "*$Origin*") { $r.Origin = (@($r.Origin, $Origin) | Where-Object { $_ }) -join ', ' }
+    }
+
+    # Chromium browsers. Each download row stores current_path then target_path
+    # (normally identical, side by side), then start_time as an 8-byte
+    # big-endian WebKit timestamp, then the referrer / site / tab URLs.
+    $latin1 = [Text.Encoding]::GetEncoding(28591)
+    $rowRx = [regex]'([A-Za-z]:\\[^\x00-\x1f"<>|*?]{2,259}?)\1'
+    $urlRx = [regex]'https?://[\x21-\x7e]{4,400}?(?=[\x00-\x1f\x7f-\xff]|$)'
+    $browsers = @(
+        @{ N = 'Chrome'; P = "$env:LOCALAPPDATA\Google\Chrome\User Data" }
+        @{ N = 'Edge'; P = "$env:LOCALAPPDATA\Microsoft\Edge\User Data" }
+        @{ N = 'Brave'; P = "$env:LOCALAPPDATA\BraveSoftware\Brave-Browser\User Data" }
+        @{ N = 'Vivaldi'; P = "$env:LOCALAPPDATA\Vivaldi\User Data" }
+        @{ N = 'Opera'; P = "$env:APPDATA\Opera Software\Opera Stable" }
+        @{ N = 'Opera GX'; P = "$env:APPDATA\Opera Software\Opera GX Stable" }
+    )
+    foreach ($br in $browsers) {
+        if (-not (Test-Path -LiteralPath $br.P)) { continue }
+        foreach ($h in @(Get-ChildItem -LiteralPath $br.P -Filter 'History' -File -Recurse -Depth 1 -ErrorAction SilentlyContinue)) {
+            $bytes = Read-PCCSharedFile $h.FullName
+            if (-not $bytes) { continue }
+            $text = $latin1.GetString($bytes)
+            foreach ($m in $rowRx.Matches($text)) {
+                $end = $m.Index + $m.Length
+                if ($end + 8 -gt $bytes.Length) { continue }
+                $v = [long]0
+                for ($i = 0; $i -lt 8; $i++) { $v = ($v -shl 8) -bor $bytes[$end + $i] }
+                if ($v -lt 12900000000000000 -or $v -gt 13600000000000000) { continue }
+                $t = [DateTime]::FromFileTimeUtc($v * 10).ToLocalTime()
+                $path = [Text.Encoding]::UTF8.GetString($latin1.GetBytes($m.Groups[1].Value))
+                $um = $urlRx.Match($text, $end, [Math]::Min(1500, $text.Length - $end))
+                $url = if ($um.Success -and $um.Index - $end -lt 200) { $um.Value -replace '(?<=.)https?://.*$', '' -replace '(application|text|image|audio|video|font|binary)/[\w.+-]+.*$', '' } else { '' }
+                & $add $t $path $url $br.N
+            }
+        }
+    }
+
+    # Firefox keeps download targets as file:/// URIs in places.sqlite.
+    foreach ($pl in @(Get-ChildItem -Path "$env:APPDATA\Mozilla\Firefox\Profiles\*\places.sqlite" -File -ErrorAction SilentlyContinue)) {
+        $bytes = Read-PCCSharedFile $pl.FullName
+        if (-not $bytes) { continue }
+        $text = $latin1.GetString($bytes)
+        foreach ($m in [regex]::Matches($text, 'file:///([A-Za-z]:/[\x21-\x7e]{2,400}?)(?=[\x00-\x1f\x7f-\xff]|$)')) {
+            try { $path = [Uri]::UnescapeDataString($m.Groups[1].Value) -replace '/', '\' } catch { continue }
+            & $add $null $path '' 'Firefox'
+        }
+    }
+
+    # Files still on disk with the "downloaded from the internet" mark.
+    $checked = 0
+    foreach ($r in @(
+        @{ P = (Join-Path $env:USERPROFILE 'Downloads'); D = 3 }
+        @{ P = [Environment]::GetFolderPath('Desktop'); D = 2 }
+        @{ P = [Environment]::GetFolderPath('MyDocuments'); D = 1 }
+    )) {
+        if (-not $r.P -or -not (Test-Path -LiteralPath $r.P)) { continue }
+        foreach ($f in Get-ChildItem -LiteralPath $r.P -File -Recurse -Depth $r.D -Force -ErrorAction SilentlyContinue) {
+            $checked++
+            if ($checked -gt 5000) { break }
+            $z = Get-Content -LiteralPath $f.FullName -Stream Zone.Identifier -ErrorAction SilentlyContinue
+            if (-not $z) { continue }
+            $z = $z -join "`n"
+            $src = ''
+            if ($z -match '(?m)^HostUrl=(.+)$') { $src = $Matches[1].Trim() }
+            elseif ($z -match '(?m)^ReferrerUrl=(.+)$') { $src = $Matches[1].Trim() }
+            if ($src -eq 'about:internet') { $src = '' }
+            & $add $f.CreationTime $f.FullName $src 'Downloaded-file mark'
+        }
+    }
+
+    # Registry: files picked in Open / Save dialogs, per extension.
+    $hkcu = [Microsoft.Win32.Registry]::CurrentUser
+    $osBase = 'Software\Microsoft\Windows\CurrentVersion\Explorer\ComDlg32\OpenSavePidlMRU'
+    foreach ($ext in Get-PCCRegSubKeys $hkcu $osBase) {
+        foreach ($v in Get-PCCRegValues $hkcu "$osBase\$ext") {
+            if ($v.Name -eq 'MRUListEx' -or $v.Value -isnot [byte[]]) { continue }
+            $path = Convert-PCCPidl $v.Value
+            if ($path -match '^[A-Za-z]:\\.+\\') { & $add $null $path '' 'Open/Save dialog (registry)' }
+        }
+    }
+
+    foreach ($r in $rows) {
+        if ($r.File -match '^[A-Za-z]:\\') { $r.OnDisk = if (Test-Path -LiteralPath $r.File) { 'yes' } else { 'DELETED' } }
+        $host_ = ''
+        if ($r.Source) { try { $host_ = ([Uri]$r.Source).Host } catch { } }
+        if ($r.File -notmatch $script:RunnableExtRx) { continue }
+        $hit = Get-PCCKeywordHit ((Get-PCCMatchText $r.File) + " $host_")
+        if ($hit) {
+            $r.Flag = $hit.Severity
+            $from = if ($r.Source) { " (from $($r.Source))" } else { '' }
+            $state = if ($r.OnDisk -eq 'DELETED') { ' File has since been deleted.' } else { '' }
+            Add-PCCFinding $hit.Severity 'Downloads' "Downloaded or opened file matches '$($hit.Match)'" "$($r.File)$from" "$($hit.Label). Seen in: $($r.Origin).$state" $r.When
+        }
+    }
+    $script:Data.Downloads = @($rows | Sort-Object @{ E = { if ($_.When) { $_.When } else { [datetime]::MinValue } } } -Descending | Select-Object -First 1500)
+
+    # Other registry history: Run box, Explorer address bar, and which program
+    # last used an Open/Save dialog in which folder.
+    $hist = New-Object System.Collections.Generic.List[object]
+    foreach ($v in Get-PCCRegValues $hkcu 'Software\Microsoft\Windows\CurrentVersion\Explorer\RunMRU') {
+        if ($v.Name -eq 'MRUList') { continue }
+        $hist.Add([pscustomobject]@{ Source = 'Run box (Win+R)'; Entry = ([string]$v.Value -replace '\\1$', ''); Detail = ''; Flag = '' })
+    }
+    foreach ($v in Get-PCCRegValues $hkcu 'Software\Microsoft\Windows\CurrentVersion\Explorer\TypedPaths') {
+        $hist.Add([pscustomobject]@{ Source = 'Explorer address bar'; Entry = [string]$v.Value; Detail = ''; Flag = '' })
+    }
+    foreach ($v in Get-PCCRegValues $hkcu 'Software\Microsoft\Windows\CurrentVersion\Explorer\ComDlg32\LastVisitedPidlMRU') {
+        if ($v.Name -eq 'MRUListEx' -or $v.Value -isnot [byte[]]) { continue }
+        $exe = Get-PCCUtf16At $v.Value 0 $v.Value.Length
+        $folder = Convert-PCCPidl $v.Value (($exe.Length + 1) * 2)
+        $hist.Add([pscustomobject]@{ Source = 'Open/Save dialog'; Entry = $folder; Detail = "used by $exe"; Flag = '' })
+    }
+    foreach ($h in $hist) {
+        $text = if ($h.Entry -match '^[A-Za-z]:\\') { Get-PCCMatchText $h.Entry } else { $h.Entry }
+        $hit = Get-PCCKeywordHit "$text $($h.Detail)"
+        if ($hit) {
+            $h.Flag = $hit.Severity
+            Add-PCCFinding $hit.Severity 'Registry history' "$($h.Source) entry matches '$($hit.Match)'" "$($h.Entry) $($h.Detail)".Trim() $hit.Label
+        }
+    }
+    $script:Data.RegistryHistory = $hist.ToArray()
+}
+
+# ---------------------------------------------------------------------------
 # Report
 # ---------------------------------------------------------------------------
 
@@ -875,7 +1294,9 @@ function ConvertTo-PCCTable {
         foreach ($c in $Columns) {
             $v = $r.$c
             if ($v -is [datetime]) { $v = $v.ToString('yyyy-MM-dd HH:mm') }
-            if (($c -eq 'Severity' -or $c -eq 'Flag') -and $v) {
+            if ($v -is [string] -and $v -match '^\d{4}-\d\d-\d\d \d\d:\d\d$') {
+                [void]$sb.Append('<td class="nw">' + $v + '</td>')
+            } elseif (($c -eq 'Severity' -or $c -eq 'Flag') -and $v) {
                 [void]$sb.Append("<td><span class=""sev s-$v"">$v</span></td>")
             } elseif ($c -eq 'Link' -and $v) {
                 $e = ConvertTo-PCCHtmlEncoded $v
@@ -932,6 +1353,10 @@ function New-PCCHtml {
         (& $section "Programs run in the last $($script:Days) days ($(@($d.Timeline).Count))" ($prefetchInfo + (ConvertTo-PCCTable $d.Timeline @('LastRun', 'Program', 'Sources', 'OnDisk', 'Signer', 'Flag'))) $false)
         (& $section 'Flagged files on disk' (ConvertTo-PCCTable $d.Files @('Modified', 'Path', 'SizeKB')) $false)
         (& $section "Recycle Bin ($(@($d.RecycleBin).Count))" (ConvertTo-PCCTable $d.RecycleBin @('Deleted', 'Name', 'From') 'Empty.') $false)
+        (& $section "Downloads and opened files ($(@($d.Downloads).Count))" (ConvertTo-PCCTable $d.Downloads @('When', 'File', 'Source', 'Origin', 'OnDisk', 'Flag')) $false)
+        (& $section "Registry history: Run box, Explorer paths, dialogs ($(@($d.RegistryHistory).Count))" (ConvertTo-PCCTable $d.RegistryHistory @('Source', 'Entry', 'Detail', 'Flag')) $false)
+        (& $section 'DMA protection (BIOS / firmware)' (ConvertTo-PCCKeyValue $d.DmaProtection) $false)
+        (& $section "Hardware connected before, unplugged now ($(@($d.DeviceHistory).Count))" (ConvertTo-PCCTable $d.DeviceHistory @('Name', 'Type', 'FirstSeen', 'LastConnected', 'Removed', 'Note', 'ID')) $false)
         (& $section 'Boot and trace settings' (ConvertTo-PCCKeyValue $d.BootSecurity) $false)
         (& $section 'Defender' ((ConvertTo-PCCKeyValue $d.Defender) + '<h4>Exclusions</h4>' + (ConvertTo-PCCTable $d.DefenderExclusions @('Type', 'Value') 'None.') + '<h4>Detections</h4>' + (ConvertTo-PCCTable $d.DefenderDetections @('When', 'Threat', 'Path') 'None.')) $false)
         (& $section "Non-Microsoft kernel drivers running ($(@($d.Drivers).Count))" (ConvertTo-PCCTable $d.Drivers @('Name', 'DisplayName', 'Signer', 'Signature', 'Path')) $false)
@@ -963,7 +1388,7 @@ details{background:var(--panel);border:1px solid var(--line);border-radius:12px;
 summary{cursor:pointer;padding:14px 0;font-weight:600;font-size:15px}details[open]>summary{border-bottom:1px solid var(--line);margin-bottom:12px}
 details>*:last-child{margin-bottom:16px}.tw{overflow-x:auto}
 table{border-collapse:collapse;width:100%;font-size:13px}th,td{text-align:left;padding:7px 10px;border-bottom:1px solid var(--line);vertical-align:top}
-th{color:var(--muted);font-weight:600;white-space:nowrap}td{word-break:break-word}
+th{color:var(--muted);font-weight:600;white-space:nowrap}td{word-break:break-word}.nw{white-space:nowrap}
 .sev{display:inline-block;white-space:nowrap;padding:2px 8px;border-radius:999px;font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:.04em}
 .s-Critical{background:var(--crit);color:#fff}.s-High{background:var(--high);color:#1a0d00}.s-Medium{background:var(--med);color:#1d1600}
 .s-Low{background:#22304d;color:var(--low)}.s-Info{background:#2a2e35;color:var(--muted)}.warn{color:var(--high);font-weight:600}
@@ -1039,6 +1464,9 @@ function Invoke-PCCheckPro {
     Write-Host '   - File names in Desktop, Downloads, Documents, Temp, AppData, other drives' -ForegroundColor Gray
     Write-Host '   - Recycle Bin names, running programs, installed programs' -ForegroundColor Gray
     Write-Host '   - Kernel drivers, PCIe/USB devices, monitors, boot and Defender settings' -ForegroundColor Gray
+    Write-Host '   - Hardware plugged in before, BIOS security settings (IOMMU / VT-d, VBS, Secure Boot)' -ForegroundColor Gray
+    Write-Host '   - Download history from browsers and Windows (file names and the sites they came from)' -ForegroundColor Gray
+    Write-Host '   - Run box and Explorer address bar history' -ForegroundColor Gray
     Write-Host '   - Event logs (Defender detections, log clearing), Steam / R6 account IDs' -ForegroundColor Gray
     Write-Host "  The report is saved to: $OutDir" -ForegroundColor Gray
     if (-not $NoUpload) {
@@ -1080,6 +1508,9 @@ function Invoke-PCCheckPro {
     Invoke-PCCStep 'Defender' { Get-PCCDefender }
     Invoke-PCCStep 'Event log clearing' { Get-PCCEventLogTampering }
     Invoke-PCCStep 'PCIe / USB / monitors' { Get-PCCHardware }
+    Invoke-PCCStep 'Hardware connected before (unplugged now)' { Get-PCCDeviceHistory }
+    Invoke-PCCStep 'Downloads and registry history' { Get-PCCDownloads }
+    Invoke-PCCStep 'DMA protection (BIOS / firmware cross-check)' { Get-PCCDmaProtection }
     Invoke-PCCStep 'Game accounts' { Get-PCCAccounts }
 
     $findings = @($script:Findings | Sort-Object @{ E = { $script:SevRank[$_.Severity] } }, Category, Title)

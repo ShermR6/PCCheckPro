@@ -49,7 +49,7 @@ summary{cursor:pointer;padding:14px 0;font-weight:600;font-size:15px}details[ope
 details>*:last-child{margin-bottom:16px}.tw{overflow-x:auto}
 .panel{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:6px 16px}
 table{border-collapse:collapse;width:100%;font-size:13px}th,td{text-align:left;padding:7px 10px;border-bottom:1px solid var(--line);vertical-align:top}
-tr:last-child td{border-bottom:0}th{color:var(--muted);font-weight:600;white-space:nowrap}td{word-break:break-word}
+tr:last-child td{border-bottom:0}th{color:var(--muted);font-weight:600;white-space:nowrap}td{word-break:break-word}.nw{white-space:nowrap}
 .sev{display:inline-block;white-space:nowrap;padding:2px 8px;border-radius:999px;font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:.04em}
 .s-Critical,.s-FLAGGED{background:var(--crit);color:#fff}.s-High,.s-SUSPICIOUS{background:var(--high);color:#1a0d00}
 .s-Medium{background:var(--med);color:#1d1600}.s-REVIEW,.s-Low{background:#22304d;color:var(--low)}.s-CLEAN{background:#123322;color:var(--ok)}
@@ -82,6 +82,7 @@ function cell(col, v) {
     return `<td><a href="${esc(s)}" target="_blank" rel="noopener noreferrer">${esc(s)}</a></td>`;
   }
   if (col === 'OnDisk' && s === 'DELETED') return '<td class="warn">DELETED</td>';
+  if (/^\d{4}-\d\d-\d\d \d\d:\d\d$/.test(s)) return `<td class="nw">${esc(s)}</td>`;
   return `<td>${esc(s)}</td>`;
 }
 
@@ -118,6 +119,10 @@ ${section(`Findings (${findings.length})`, table(findings, ['Severity', 'Categor
 ${section(`Programs run (${count(d.Timeline)})`, prefetch + table(d.Timeline, ['LastRun', 'Program', 'Sources', 'OnDisk', 'Signer', 'Flag']))}
 ${section('Flagged files on disk', table(d.Files, ['Modified', 'Path', 'SizeKB']))}
 ${section(`Recycle Bin (${count(d.RecycleBin)})`, table(d.RecycleBin, ['Deleted', 'Name', 'From'], 'Empty.'))}
+${section(`Downloads and opened files (${count(d.Downloads)})`, table(d.Downloads, ['When', 'File', 'Source', 'Origin', 'OnDisk', 'Flag']))}
+${section(`Registry history: Run box, Explorer paths, dialogs (${count(d.RegistryHistory)})`, table(d.RegistryHistory, ['Source', 'Entry', 'Detail', 'Flag']))}
+${section('DMA protection (BIOS / firmware)', keyValue(d.DmaProtection))}
+${section(`Hardware connected before, unplugged now (${count(d.DeviceHistory)})`, table(d.DeviceHistory, ['Name', 'Type', 'FirstSeen', 'LastConnected', 'Removed', 'Note', 'ID']))}
 ${section('Boot and trace settings', keyValue(d.BootSecurity))}
 ${section('Defender', defender)}
 ${section(`Non-Microsoft kernel drivers running (${count(d.Drivers)})`, table(d.Drivers, ['Name', 'DisplayName', 'Signer', 'Signature', 'Path']))}

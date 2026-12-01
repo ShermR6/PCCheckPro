@@ -35,6 +35,10 @@ A typical run takes 15 to 60 seconds.
 | DMA hardware | PCIe devices, USB devices | Xilinx/FPGA devices, FT601 USB bridges, devices Windows can't drive |
 | Input boxes | USB vendor IDs | CH340/CH9329, CP210x, Arduino, ESP32 and similar chips used to build KMBox/Makcu-style boxes |
 | Fusers | Monitor names | Displays named like a fuser |
+| Hardware history | Every PCIe and input-box USB device Windows has seen, with first-install, last-connected and removal dates | An FPGA, FT601 or KMBox-type device that was plugged in before but unplugged for the check |
+| DMA protection (BIOS) | IOMMU (Intel VT-d / AMD-Vi, read from the BIOS's ACPI tables), Kernel DMA Protection, VBS, Memory Integrity, Secure Boot, CPU virtualization, TPM, vulnerable-driver blocklist, DMA device policy | Cross-checked against DMA traces: IOMMU off plus DMA traces is High, every protection off is Medium, IOMMU off alone is Low |
+| Downloads | Chrome, Edge, Brave, Vivaldi, Opera and Firefox download history (including rows left behind after history was cleared), the "downloaded from the internet" mark on files still on disk, and the registry's Open/Save dialog history | Cheat-named runnable files (exe, dll, scripts, archives, firmware), with the site they came from and whether they've since been deleted |
+| Registry history | Run box (Win+R), Explorer address bar, which program last used an Open/Save dialog in which folder | Cheat-named entries |
 | Boot security | bcdedit, Secure Boot, Memory Integrity | Test-signing, disabled integrity checks, kernel debugging |
 | Trace tampering | BAM and SysMain services, Prefetch setting and history, USN journal, event logs | Disabled tracing, cleared Prefetch, cleared event logs |
 | Defender | Status, exclusions, detections, settings changes | Exclusions for cheat folders or whole drives, HackTool detections, protection turned off |
