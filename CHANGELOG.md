@@ -1,5 +1,12 @@
 # Changelog
 
+## [3.1.0] - 2026-11-30
+
+### Added
+- Reports upload to the PC Check Pro server (https://pccheck-reports.vercel.app) and the player gets a check code to give staff. Staff sign in to list, search, view, download and delete reports.
+- Name prompt so staff know whose report it is.
+- `-Name` / `PCCHECK_NAME` and `-NoUpload` / `PCCHECK_NOUPLOAD` options.
+
 ## [3.0.0] - 2026-11-30
 
 Full rewrite. The 2.0 script did not parse on Windows PowerShell 5.1, and most of its checks could never match.

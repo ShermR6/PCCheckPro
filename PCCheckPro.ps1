@@ -1,25 +1,27 @@
 <#
-    PC Check Pro v3.0.0
+    PC Check Pro v3.1.0
     Read-only cheat, DMA and macro-box trace checker for Windows 10 and 11.
 
     Run it in PowerShell (it asks to elevate if needed):
         irm https://raw.githubusercontent.com/ShermR6/PCCheckPro/main/PCCheckPro.ps1 | iex
 
     It reads program-run history, drivers, devices, Defender state, event logs and a
-    few folders, then writes an HTML and a JSON report to your Desktop. It changes
-    nothing, deletes nothing and sends nothing anywhere.
+    few folders, then writes an HTML and a JSON report to your Desktop and uploads
+    the JSON to the PC Check Pro server, which returns a check code for staff. It
+    changes and deletes nothing on the PC.
 
-    Options (when run as a file): -Days 30 -OutDir <folder> -NoOpen -Yes
+    Options (when run as a file): -Days 30 -OutDir <folder> -NoOpen -Yes -Name <name> -NoUpload
     Same options for the one-liner via env vars: PCCHECK_DAYS, PCCHECK_OUTDIR,
-    PCCHECK_NOOPEN=1, PCCHECK_YES=1
+    PCCHECK_NOOPEN=1, PCCHECK_YES=1, PCCHECK_NAME, PCCHECK_NOUPLOAD=1
 
     Keep this file pure ASCII: Windows PowerShell 5.1 reads BOM-less files as ANSI.
 #>
 
 $script:PCC = @{
-    Version  = '3.0.0'
+    Version  = '3.1.0'
     Url      = 'https://raw.githubusercontent.com/ShermR6/PCCheckPro/main/PCCheckPro.ps1'
     SelfPath = $PSCommandPath
+    UploadUrl = 'https://pccheck-reports.vercel.app/api/upload'
 }
 
 # ---------------------------------------------------------------------------
@@ -840,6 +842,24 @@ function Get-PCCAccounts {
 # Report
 # ---------------------------------------------------------------------------
 
+function Send-PCCReport {
+    param($Report, [string]$Name, [string]$Url)
+    try { [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12 } catch { }
+    $payload = @{ name = $Name; report = $Report } | ConvertTo-Json -Depth 8 -Compress
+    $bytes = [Text.Encoding]::UTF8.GetBytes($payload)
+    try {
+        $resp = Invoke-RestMethod -Uri $Url -Method Post -ContentType 'application/json; charset=utf-8' -Body $bytes -TimeoutSec 90 -ErrorAction Stop
+    } catch {
+        $msg = $_.Exception.Message
+        if ($_.ErrorDetails -and $_.ErrorDetails.Message) {
+            try { $msg = ($_.ErrorDetails.Message | ConvertFrom-Json).error } catch { $msg = $_.ErrorDetails.Message }
+        }
+        throw $msg
+    }
+    if (-not $resp.code) { throw 'The server did not return a check code.' }
+    return [string]$resp.code
+}
+
 function ConvertTo-PCCHtmlEncoded { param($s) [Net.WebUtility]::HtmlEncode([string]$s) }
 
 function ConvertTo-PCCTable {
@@ -901,6 +921,9 @@ function New-PCCHtml {
     if (-not $script:IsAdmin) {
         $notes += '<p class="note">Ran without administrator rights. BAM, Prefetch, boot settings, Security log and Defender exclusions were skipped, so this report is incomplete.</p>'
     }
+    if ($Summary.UploadCode) {
+        $notes += '<p class="muted">Uploaded to staff. Check code: <b>' + (ConvertTo-PCCHtmlEncoded $Summary.UploadCode) + '</b></p>'
+    }
     $prefetchInfo = ''
     if ($d.PrefetchCount) { $prefetchInfo = "<p class=""muted"">Prefetch: $($d.PrefetchCount) files, oldest $($d.PrefetchOldest).</p>" }
 
@@ -952,7 +975,7 @@ a{color:var(--low)}footer{margin-top:28px;color:var(--muted);font-size:12px}
 $notes
 <div class="top"><div class="verdict $verdictClass"><span class="muted">Verdict</span><b>$($Summary.Verdict)</b><span class="muted">$(ConvertTo-PCCHtmlEncoded $Summary.VerdictText)</span></div><div class="counts">$counts</div></div>
 $body
-<footer>Findings are leads, not proof: names can be renamed and hardware can be spoofed, and some flags have innocent explanations. Read the evidence and ask about it before deciding anything. This tool only reads; it changed nothing on this PC and sent nothing anywhere.</footer>
+<footer>Findings are leads, not proof: names can be renamed and hardware can be spoofed, and some flags have innocent explanations. Read the evidence and ask about it before deciding anything. This tool only reads; it changed nothing on this PC.</footer>
 </main></body></html>
 "@
 }
@@ -967,12 +990,17 @@ function Invoke-PCCheckPro {
         [int]$Days = 30,
         [string]$OutDir = '',
         [switch]$NoOpen,
-        [switch]$Yes
+        [switch]$Yes,
+        [string]$Name = '',
+        [switch]$NoUpload
     )
     if ($env:PCCHECK_DAYS -match '^\d+$') { $Days = [int]$env:PCCHECK_DAYS }
     if ($env:PCCHECK_OUTDIR) { $OutDir = $env:PCCHECK_OUTDIR }
     if ($env:PCCHECK_NOOPEN -eq '1') { $NoOpen = $true }
     if ($env:PCCHECK_YES -eq '1') { $Yes = $true }
+    if ($env:PCCHECK_NAME) { $Name = $env:PCCHECK_NAME }
+    if ($env:PCCHECK_NOUPLOAD -eq '1') { $NoUpload = $true }
+    $uploadUrl = if ($env:PCCHECK_UPLOAD_URL) { $env:PCCHECK_UPLOAD_URL } else { $script:PCC.UploadUrl }
     if (-not $OutDir) { $OutDir = [Environment]::GetFolderPath('Desktop') }
 
     $Host.UI.RawUI.WindowTitle = "PC Check Pro v$($script:PCC.Version)"
@@ -989,6 +1017,7 @@ function Invoke-PCCheckPro {
         if ($ans -notmatch '^(n|no)$') {
             if ($script:PCC.SelfPath) {
                 $cmd = "-NoProfile -ExecutionPolicy Bypass -NoExit -File `"$($script:PCC.SelfPath)`" -Days $Days"
+                if ($NoUpload) { $cmd += ' -NoUpload' }
             } else {
                 $cmd = "-NoProfile -ExecutionPolicy Bypass -NoExit -Command `"irm '$($script:PCC.Url)' | iex`""
             }
@@ -1005,17 +1034,24 @@ function Invoke-PCCheckPro {
         Write-Host ''
     }
 
-    Write-Host '  What this reads (nothing is changed, deleted or uploaded):' -ForegroundColor Gray
+    Write-Host '  What this reads (nothing on this PC is changed or deleted):' -ForegroundColor Gray
     Write-Host '   - Windows program-run history (BAM, Prefetch, UserAssist, MuiCache, AppCompat)' -ForegroundColor Gray
     Write-Host '   - File names in Desktop, Downloads, Documents, Temp, AppData, other drives' -ForegroundColor Gray
     Write-Host '   - Recycle Bin names, running programs, installed programs' -ForegroundColor Gray
     Write-Host '   - Kernel drivers, PCIe/USB devices, monitors, boot and Defender settings' -ForegroundColor Gray
     Write-Host '   - Event logs (Defender detections, log clearing), Steam / R6 account IDs' -ForegroundColor Gray
-    Write-Host "  Report is saved to: $OutDir" -ForegroundColor Gray
+    Write-Host "  The report is saved to: $OutDir" -ForegroundColor Gray
+    if (-not $NoUpload) {
+        Write-Host '  A copy is uploaded to the PC Check Pro server so staff can review it.' -ForegroundColor Yellow
+        Write-Host '  You get a check code at the end to give them.' -ForegroundColor Yellow
+    }
     Write-Host ''
     if (-not $Yes) {
         $go = Read-Host '  Press Enter to start (or type N to cancel)'
         if ($go -match '^(n|no)$') { Write-Host '  Cancelled.'; return }
+        if (-not $NoUpload -and -not $Name) {
+            $Name = Read-Host '  Your Discord or in-game name, so staff know whose report it is'
+        }
     }
 
     $script:Days = $Days
@@ -1075,6 +1111,15 @@ function Invoke-PCCheckPro {
     $jsonPath = Join-Path $OutDir "$baseName.json"
 
     $json = [ordered]@{ Summary = $summary; Findings = $findings; Evidence = $script:Data; SkippedChecks = $script:StepErrors.ToArray() }
+
+    $uploadCode = ''; $uploadError = ''
+    if (-not $NoUpload) {
+        Write-Host ''
+        Write-Host '  Uploading report...' -ForegroundColor DarkCyan
+        try { $uploadCode = Send-PCCReport $json $Name $uploadUrl } catch { $uploadError = $_.Exception.Message }
+        $summary.UploadCode = $uploadCode
+    }
+
     [IO.File]::WriteAllText($jsonPath, ($json | ConvertTo-Json -Depth 6), (New-Object Text.UTF8Encoding $false))
     [IO.File]::WriteAllText($htmlPath, (New-PCCHtml $summary $findings), (New-Object Text.UTF8Encoding $false))
 
@@ -1094,6 +1139,17 @@ function Invoke-PCCheckPro {
     Write-Host "  Report: $htmlPath" -ForegroundColor Green
     Write-Host "  Data:   $jsonPath" -ForegroundColor DarkGray
     Write-Host ''
+    if ($uploadCode) {
+        Write-Host '  ==============================================' -ForegroundColor Green
+        Write-Host "   Uploaded. Your check code:  $uploadCode" -ForegroundColor White
+        Write-Host '   Give this code to the staff member who asked.' -ForegroundColor Green
+        Write-Host '  ==============================================' -ForegroundColor Green
+        Write-Host ''
+    } elseif (-not $NoUpload) {
+        Write-Host "  Upload failed: $uploadError" -ForegroundColor Red
+        Write-Host '  Send the report file above to staff instead, or run the check again.' -ForegroundColor Yellow
+        Write-Host ''
+    }
     if (-not $NoOpen) { try { Start-Process $htmlPath } catch { } }
 }
 

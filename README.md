@@ -1,8 +1,8 @@
 # PC Check Pro
 
-A read-only Windows check for cheat software, DMA cheat hardware, input-spoofing boxes and trace cleaning. Run it, and it writes a report to your Desktop that you can share with whoever asked for the check.
+A read-only Windows check for cheat software, DMA cheat hardware, input-spoofing boxes and trace cleaning. Run it, and it uploads a report for staff to review and gives you a check code to hand over. A copy is also saved to your Desktop.
 
-It changes nothing, deletes nothing and uploads nothing.
+It changes nothing and deletes nothing on your PC.
 
 ## Run it
 
@@ -14,7 +14,9 @@ irm https://raw.githubusercontent.com/ShermR6/PCCheckPro/main/PCCheckPro.ps1 | i
 
 It asks to reopen as administrator. Say yes: without admin it can't read Windows' program-run history (BAM, Prefetch) or boot settings, and the report will say the check was limited.
 
-When it finishes, the report opens in your browser. Two files are saved on your Desktop:
+It asks for your Discord or in-game name, runs the check, uploads the report and shows a six-character **check code**. Give that code to the staff member who asked for the check.
+
+The report also opens in your browser, and two files are saved on your Desktop:
 
 - `PCCheck_<PC name>_<date>.html` is the report to share.
 - `PCCheck_<PC name>_<date>.json` has the same data in machine-readable form.
@@ -51,6 +53,12 @@ The verdict is the highest severity found: **FLAGGED** (critical), **SUSPICIOUS*
 
 Findings are leads, not proof. Files can be renamed, hardware can be spoofed, and things like AutoHotkey or MSI Afterburner have normal uses. Read the evidence and ask about it before deciding anything.
 
+## For staff: viewing reports
+
+Reports land at https://pccheck-reports.vercel.app. Sign in with the staff password to see every report, newest first, with the code, name, PC, verdict and finding counts. Search by code or name, open a report for the full evidence, download its JSON, or delete it.
+
+The service code is in [`server/`](server/): Vercel functions with private Vercel Blob storage. Reports are rendered from their JSON on the server; uploaded HTML is never stored or shown. To change the password, update `ADMIN_PASSWORD` in the Vercel project settings and redeploy, which signs everyone out.
+
 ## Options
 
 When you run it as a downloaded file:
@@ -70,11 +78,13 @@ $env:PCCHECK_DAYS = 14; irm https://raw.githubusercontent.com/ShermR6/PCCheckPro
 | `-Days` | `PCCHECK_DAYS` | 30 | How far back the program timeline and event-log checks look |
 | `-OutDir` | `PCCHECK_OUTDIR` | Desktop | Where the report is saved |
 | `-NoOpen` | `PCCHECK_NOOPEN=1` | off | Don't open the report when done |
-| `-Yes` | `PCCHECK_YES=1` | off | Skip the start prompt (and skip elevation) |
+| `-Yes` | `PCCHECK_YES=1` | off | Skip the start prompt, the name prompt and elevation |
+| `-Name` | `PCCHECK_NAME` | asked | Name shown to staff with the report |
+| `-NoUpload` | `PCCHECK_NOUPLOAD=1` | off | Keep the report local only |
 
 ## Limits
 
-- The report is a local file, so the person who ran it could edit it. If that matters, watch them run it on a screen share.
+- The uploaded report comes straight from the scan, so editing the Desktop copy changes nothing staff see. A determined player could still run a modified copy of the script, so screen-share important checks.
 - DMA cards with custom firmware can impersonate ordinary devices, so a clean hardware section doesn't rule DMA out.
 - It only reads what Windows records. A fresh Windows install or a second PC leaves little to find.
 
