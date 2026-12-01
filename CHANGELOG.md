@@ -1,5 +1,16 @@
 # Changelog
 
+## [3.4.0] - 2026-11-30
+
+### Added
+- Prefetch parsing (Windows 10/11 compressed format): run count, last 8 run times and the files each program loaded. Flags a game that loaded a DLL from Downloads, Desktop, Documents or Temp, and cheat-named DLLs loaded from user folders.
+- Amcache: Windows' inventory of programs that have run, with each file's SHA1, including deleted ones.
+- Known cheat hashes on the staff site: "Mark as cheat" on any file hash in a report, a `/hashes` page, and every report matched against the list (renamed or deleted files still match).
+- Protected-program check: unsigned programs wrapped in VMProtect, Themida, Enigma or Obsidium, or with encrypted code, are flagged, with SHA1 for each.
+- Driver install history from System event 7045 (180 days, repeats collapsed): drivers installed from user folders, known abusable drivers, drivers installed and then removed.
+- Restart timing: a restart right before the check is flagged, Medium when cheat traces were also found.
+- Uploads over the size limit shorten long lists and keep every flagged row.
+
 ## [3.3.0] - 2026-11-30
 
 ### Added

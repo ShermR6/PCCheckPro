@@ -1,5 +1,5 @@
 <#
-    PC Check Pro v3.3.2
+    PC Check Pro v3.4.0
     Read-only cheat, DMA and macro-box trace checker for Windows 10 and 11.
 
     Run it in PowerShell (it asks to elevate if needed):
@@ -18,7 +18,7 @@
 #>
 
 $script:PCC = @{
-    Version  = '3.3.2'
+    Version  = '3.4.0'
     Url      = 'https://raw.githubusercontent.com/ShermR6/PCCheckPro/main/PCCheckPro.ps1'
     SelfPath = $PSCommandPath
     UploadUrl = 'https://pccheck-reports.vercel.app/api/upload'
@@ -30,7 +30,7 @@ $script:PCC = @{
 
 # Legit anti-cheat and unrelated names that contain trigger words. Removed from
 # the text before matching, so "faceit_cheat.exe" still matches on "cheat".
-$script:AllowRx = '(?i)easy.?anti.?cheat|eaanticheat|anti.?cheat|battleye|beservice|faceit|vanguard|(?<![a-z])vg[ck](?![a-z])|(?<![a-z])esea|ricochet|punkbuster|xigncode|nprotect|gameguard|javelin|cheat.?sheet|dependency.?injection|overlayed_injector|bootloader|webview2loader|downloader|preloader|uploader|espanol|(?<![a-z])esports?'
+$script:AllowRx = '(?i)easy.?anti.?cheat|eaanticheat|anti.?cheat|battleye|beservice|faceit|vanguard|(?<![a-z])vg[ck](?![a-z])|(?<![a-z])esea|ricochet|punkbuster|xigncode|nprotect|gameguard|javelin|cheat.?sheet|inject-helper|voicemeeter\w*|dependency.?injection|overlayed_injector|bootloader|webview2loader|downloader|preloader|uploader|espanol|(?<![a-z])esports?'
 
 # First matching rule wins, so the dual-use tools rule sits above the generic
 # "hack" rule (Process Hacker is not a cheat).
@@ -223,6 +223,16 @@ function Resolve-PCCSid {
 
 function Get-PCCSigner {
     param([string]$Path)
+    if (-not $script:SigCache) { $script:SigCache = @{} }
+    $key = $Path.ToLowerInvariant()
+    if ($script:SigCache.ContainsKey($key)) { return $script:SigCache[$key] }
+    $result = Get-PCCSignerUncached $Path
+    $script:SigCache[$key] = $result
+    return $result
+}
+
+function Get-PCCSignerUncached {
+    param([string]$Path)
     try {
         $sig = Get-AuthenticodeSignature -LiteralPath $Path -ErrorAction Stop
         $name = ''
@@ -366,17 +376,173 @@ function Get-PCCUserRunHistory {
     }
 }
 
+function Initialize-PCCUtil {
+    if ('PCC.Util' -as [type]) { return }
+    Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+using Microsoft.Win32;
+using Microsoft.Win32.SafeHandles;
+
+namespace PCC
+{
+    public static class Util
+    {
+        [DllImport("ntdll.dll")]
+        static extern uint RtlGetCompressionWorkSpaceSize(ushort format, out uint workSpaceSize, out uint fragmentWorkSpaceSize);
+
+        [DllImport("ntdll.dll")]
+        static extern uint RtlDecompressBufferEx(ushort format, byte[] uncompressed, int uncompressedSize, byte[] compressed, int compressedSize, out int finalSize, byte[] workSpace);
+
+        [DllImport("advapi32.dll")]
+        static extern int RegQueryInfoKey(SafeRegistryHandle hKey, IntPtr lpClass, IntPtr lpcchClass, IntPtr lpReserved, IntPtr lpcSubKeys,
+            IntPtr lpcbMaxSubKeyLen, IntPtr lpcbMaxClassLen, IntPtr lpcValues, IntPtr lpcbMaxValueNameLen, IntPtr lpcbMaxValueLen,
+            IntPtr lpcbSecurityDescriptor, out long lpftLastWriteTime);
+
+        [DllImport("advapi32.dll", CharSet = CharSet.Unicode)]
+        static extern int RegLoadAppKey(string lpFile, out IntPtr phkResult, int samDesired, int dwOptions, int reserved);
+
+        public static byte[] DecompressPrefetch(byte[] data)
+        {
+            if (data == null || data.Length < 8) return null;
+            if (!(data[0] == 0x4D && data[1] == 0x41 && data[2] == 0x4D)) return data;
+            int size = BitConverter.ToInt32(data, 4);
+            if (size <= 0 || size > 64 * 1024 * 1024) return null;
+            uint ws, fws;
+            if (RtlGetCompressionWorkSpaceSize(4, out ws, out fws) != 0) return null;
+            byte[] work = new byte[ws];
+            byte[] output = new byte[size];
+            byte[] input = new byte[data.Length - 8];
+            Array.Copy(data, 8, input, 0, input.Length);
+            int final;
+            if (RtlDecompressBufferEx(4, output, size, input, input.Length, out final, work) != 0) return null;
+            return output;
+        }
+
+        public static double Entropy(byte[] b, int n)
+        {
+            if (b == null || n <= 0) return 0;
+            if (n > b.Length) n = b.Length;
+            long[] h = new long[256];
+            for (int i = 0; i < n; i++) h[b[i]]++;
+            double e = 0;
+            for (int i = 0; i < 256; i++)
+            {
+                if (h[i] == 0) continue;
+                double p = (double)h[i] / n;
+                e -= p * Math.Log(p, 2);
+            }
+            return e;
+        }
+
+        public static DateTime KeyLastWrite(RegistryKey k)
+        {
+            long ft;
+            if (RegQueryInfoKey(k.Handle, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero,
+                IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, out ft) != 0) return DateTime.MinValue;
+            return DateTime.FromFileTimeUtc(ft).ToLocalTime();
+        }
+
+        public static RegistryKey LoadAppHive(string file)
+        {
+            IntPtr h;
+            int r = RegLoadAppKey(file, out h, 0x20019, 0, 0);
+            if (r != 0) throw new System.ComponentModel.Win32Exception(r);
+            return RegistryKey.FromHandle(new SafeRegistryHandle(h, true));
+        }
+    }
+}
+'@
+}
+
+# Prefetch paths look like \VOLUME{<created>-<serial>}\USERS\...; map the
+# volume serial back to a drive letter.
+function Convert-PCCVolumePath {
+    param([string]$Path)
+    if (-not $script:VolSerials) {
+        $script:VolSerials = @{}
+        foreach ($v in @(Get-CimInstance Win32_LogicalDisk -ErrorAction SilentlyContinue)) {
+            if ($v.VolumeSerialNumber) { $script:VolSerials[$v.VolumeSerialNumber.ToUpperInvariant()] = $v.DeviceID }
+        }
+    }
+    if ($Path -match '^\\VOLUME\{[0-9A-Fa-f]+-([0-9A-Fa-f]{8})\}(\\.*)$') {
+        $serial = $Matches[1].ToUpperInvariant(); $rest = $Matches[2]
+        if ($script:VolSerials.ContainsKey($serial)) { return $script:VolSerials[$serial] + $rest }
+        return '?:' + $rest
+    }
+    return $Path
+}
+
+function Copy-PCCLockedFile {
+    param([string]$Source, [string]$Destination)
+    try { [IO.File]::Copy($Source, $Destination, $true); return } catch { }
+    # Locked by Windows: copy from a temporary shadow copy (removed again by esentutl).
+    $null = & esentutl.exe /y $Source /vss /d $Destination 2>&1
+    if (-not (Test-Path -LiteralPath $Destination)) { throw "Could not copy $Source" }
+}
+
+$script:GameExeRx = '^(RAINBOWSIX|RAINBOWSIX_BE|RAINBOWSIX_VULKAN|RAINBOWSIX_VULKAN_BE|CS2|CSGO|VALORANT-WIN64-SHIPPING|FORTNITECLIENT-WIN64-SHIPPING|R5APEX|R5APEX_DX12|COD|CODSP|MODERNWARFARE|BLACKOPSCOLDWAR|VANGUARD|RUSTCLIENT|ESCAPEFROMTARKOV|TSLGAME|OVERWATCH|GTA5|GTA5_ENHANCED|DAYZ_X64|ARMA3_X64|DESTINY2|MARVEL-WIN64-SHIPPING|DISCOVERY|PROJECT8|ROBLOXPLAYERBETA|LEAGUE OF LEGENDS|BF2042|BFV|BF1|HUNTGAME|DEADBYDAYLIGHT-WIN64-SHIPPING|XDEFIANT)\.EXE$'
+
 function Get-PCCPrefetch {
     if (-not $script:IsAdmin) { throw 'Needs administrator (Prefetch folder is admin-only).' }
+    Initialize-PCCUtil
     $dir = Join-Path $env:SystemRoot 'Prefetch'
     $pf = @(Get-ChildItem -LiteralPath $dir -Filter '*.pf' -File -ErrorAction Stop)
     $script:Data.PrefetchCount = $pf.Count
+
+    $userDirRx = '(?i)^[A-Z?]:\\USERS\\[^\\]+\\(DOWNLOADS|DESKTOP|DOCUMENTS|APPDATA\\LOCAL\\TEMP)\\|^[A-Z?]:\\WINDOWS\\TEMP\\|\\\$RECYCLE\.BIN\\'
+    $overlayRx = '(?i)discord|overwolf|medal|obs-studio|nvidia|steam|reshade|rtss|afterburner|outplayed|insights|xbox|gamebar|nahimic|logitech|razer|corsair|wallpaper'
+    $rows = New-Object System.Collections.Generic.List[object]
     foreach ($f in $pf) {
         $exe = $f.Name -replace '-[0-9A-F]{8}\.pf$', ''
-        Add-PCCExec 'Prefetch' "$exe" $f.LastWriteTime ("first run " + $f.CreationTime.ToString('yyyy-MM-dd'))
+        $full = $exe; $runCount = $null; $runs = @(); $files = @()
+        $d = $null
+        try { $d = [PCC.Util]::DecompressPrefetch([IO.File]::ReadAllBytes($f.FullName)) } catch { }
+        if ($d -and $d.Length -gt 0xD4 -and [Text.Encoding]::ASCII.GetString($d, 4, 4) -eq 'SCCA' -and [BitConverter]::ToInt32($d, 0) -ge 26) {
+            for ($i = 0; $i -lt 8; $i++) {
+                $ft = [BitConverter]::ToInt64($d, 0x80 + 8 * $i)
+                if ($ft -gt 0) { try { $runs += [DateTime]::FromFileTimeUtc($ft).ToLocalTime() } catch { } }
+            }
+            $mo = [BitConverter]::ToUInt32($d, 0x54)
+            $runCount = if ($mo -eq 0x130) { [BitConverter]::ToInt32($d, 0xD0) } else { [BitConverter]::ToInt32($d, 0xC8) }
+            $so = [BitConverter]::ToUInt32($d, 0x64); $ss = [BitConverter]::ToUInt32($d, 0x68)
+            if ($so -gt 0 -and $ss -gt 0 -and ($so + $ss) -le $d.Length) {
+                $files = @([Text.Encoding]::Unicode.GetString($d, $so, $ss) -split "`0" | Where-Object { $_ } | ForEach-Object { Convert-PCCVolumePath $_ })
+                $self = $files | Where-Object { $_ -like "*\$exe" } | Select-Object -First 1
+                if ($self) { $full = $self }
+            }
+        }
+        $last = if ($runs.Count) { $runs[0] } else { $f.LastWriteTime }
+        $extra = if ($null -ne $runCount) { "run $runCount times" } else { 'first run ' + $f.CreationTime.ToString('yyyy-MM-dd') }
+        Add-PCCExec 'Prefetch' $full $last $extra
+        $earlier = (@($runs | Select-Object -Skip 1 | ForEach-Object { $_.ToString('MM-dd HH:mm') }) -join ', ')
+        $row = [pscustomobject]@{ LastRun = $last; Program = $full; RunCount = $runCount; EarlierRuns = $earlier; FirstSeen = $f.CreationTime; Flag = ''; Reason = '' }
+
+        # A game loading a DLL from Downloads / Desktop / Documents / Temp is
+        # what an injected cheat looks like.
+        $isGame = $exe -match $script:GameExeRx
+        foreach ($lf in $files) {
+            if ($lf -notmatch '(?i)\.(dll|sys)$') { continue }
+            $leaf = [IO.Path]::GetFileName($lf)
+            if ($isGame -and $lf -match $userDirRx -and $lf -notmatch $overlayRx) {
+                $sev = if ($lf -match '(?i)\\TEMP\\') { 'Medium' } else { 'High' }
+                Set-PCCRowFlag $row $sev "Game loaded $leaf from a user folder."
+                Add-PCCFinding $sev 'Prefetch' "$exe loaded a DLL from a user folder" $lf `
+                    'Games load their own files from the game folder. A DLL from Downloads, Desktop, Documents or Temp is how an injected cheat shows up.' $last
+            }
+            if (-not (Test-PCCUserPath $lf)) { continue }
+            $hit = Get-PCCKeywordHit (Get-PCCMatchText $lf)
+            if ($hit) {
+                Set-PCCRowFlag $row $hit.Severity "Loaded $leaf."
+                Add-PCCFinding $hit.Severity 'Prefetch' "$exe loaded a file matching '$($hit.Match)'" $lf $hit.Label $last
+            }
+        }
+        $rows.Add($row)
     }
+    $script:Data.Prefetch = @(Sort-PCCFlagged $rows @{ E = 'LastRun'; Descending = $true } | Select-Object -First 1000)
+
     if ($pf.Count -gt 0) {
-        $oldest = ($pf | Measure-Object -Property CreationTime -Minimum).Minimum
+        $oldest = ($pf | Sort-Object CreationTime | Select-Object -First 1).CreationTime
         $script:Data.PrefetchOldest = $oldest.ToString('yyyy-MM-dd HH:mm')
         $installed = (Get-CimInstance Win32_OperatingSystem).InstallDate
         if (((Get-Date) - $oldest).TotalDays -lt 3 -and ((Get-Date) - $installed).TotalDays -gt 14) {
@@ -387,6 +553,259 @@ function Get-PCCPrefetch {
     if ($pf.Count -lt 15) {
         Add-PCCFinding 'Medium' 'Trace tampering' 'Prefetch folder is nearly empty' "$($pf.Count) files in $dir" `
             'A normal PC has 100+ Prefetch files. Very few means it was cleared or Prefetch is off.'
+    }
+}
+
+# Amcache: Windows' inventory of programs that have run, with each file's
+# SHA1. Entries stay after the program is deleted, and a renamed cheat keeps
+# its SHA1, which the staff site matches against known cheat hashes.
+function Get-PCCAmcache {
+    if (-not $script:IsAdmin) { throw 'Needs administrator (Amcache is admin-only).' }
+    Initialize-PCCUtil
+    $src = Join-Path $env:SystemRoot 'appcompat\Programs\Amcache.hve'
+    if (-not (Test-Path -LiteralPath $src)) { throw 'Amcache.hve not found.' }
+    $tmp = Join-Path $env:TEMP ('pcc_' + [Guid]::NewGuid().ToString('N'))
+    New-Item -ItemType Directory -Path $tmp | Out-Null
+    $rows = New-Object System.Collections.Generic.List[object]
+    try {
+        $dst = Join-Path $tmp 'Amcache.hve'
+        Copy-PCCLockedFile $src $dst
+        foreach ($lg in 'LOG1', 'LOG2') {
+            if (Test-Path -LiteralPath "$src.$lg") { try { Copy-PCCLockedFile "$src.$lg" "$dst.$lg" } catch { } }
+        }
+        $root = [PCC.Util]::LoadAppHive($dst)
+        try {
+            $inv = $root.OpenSubKey('Root\InventoryApplicationFile')
+            if (-not $inv) { throw 'This Windows version stores Amcache differently.' }
+            try {
+                foreach ($s in $inv.GetSubKeyNames()) {
+                    $k = $inv.OpenSubKey($s)
+                    if (-not $k) { continue }
+                    try {
+                        $path = [string]$k.GetValue('LowerCaseLongPath')
+                        if (-not $path -or $path -like 'c:\windows\*') { continue }
+                        $rows.Add([pscustomobject]@{
+                            FirstSeen = [PCC.Util]::KeyLastWrite($k); Path = $path
+                            Publisher = ([string]$k.GetValue('Publisher')).Trim()
+                            SHA1 = (([string]$k.GetValue('FileId')) -replace '^0000', '').ToLowerInvariant()
+                            OnDisk = ''; Flag = ''; Reason = ''
+                        })
+                    } finally { $k.Close() }
+                }
+            } finally { $inv.Close() }
+        } finally { $root.Close() }
+    } finally {
+        Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue
+    }
+
+    foreach ($r in $rows) {
+        $r.OnDisk = if (Test-Path -LiteralPath $r.Path) { 'yes' } else { 'DELETED' }
+        $hit = Get-PCCKeywordHit (Get-PCCMatchText $r.Path)
+        if ($hit) {
+            Set-PCCRowFlag $r $hit.Severity $hit.Label
+            $state = if ($r.OnDisk -eq 'DELETED') { ' File has since been deleted.' } else { '' }
+            Add-PCCFinding $hit.Severity 'Amcache' "Windows recorded a program matching '$($hit.Match)'" $r.Path "$($hit.Label). SHA1 $($r.SHA1).$state" $r.FirstSeen
+        }
+    }
+    $script:Data.Amcache = @(Sort-PCCFlagged $rows @{ E = 'FirstSeen'; Descending = $true } | Select-Object -First 2500)
+}
+
+# PE header check: protector section names (VMProtect, Themida, ...) and the
+# randomness of the code section (encrypted code is close to 8 bits/byte).
+function Get-PCCPeInfo {
+    param([string]$Path)
+    $fs = $null
+    try {
+        $fs = [IO.File]::Open($Path, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]'ReadWrite, Delete')
+        $hdr = New-Object byte[] 4096
+        $n = $fs.Read($hdr, 0, 4096)
+        if ($n -lt 64 -or $hdr[0] -ne 0x4D -or $hdr[1] -ne 0x5A) { return $null }
+        $pe = [BitConverter]::ToInt32($hdr, 0x3C)
+        if ($pe -le 0 -or $pe + 24 -gt $n -or [BitConverter]::ToUInt32($hdr, $pe) -ne 0x4550) { return $null }
+        $nsec = [BitConverter]::ToUInt16($hdr, $pe + 6)
+        $tbl = $pe + 24 + [BitConverter]::ToUInt16($hdr, $pe + 20)
+        $names = New-Object System.Collections.Generic.List[string]
+        $blank = 0; $codePtr = 0; $codeSize = 0
+        for ($i = 0; $i -lt $nsec -and $tbl + ($i + 1) * 40 -le $n; $i++) {
+            $o = $tbl + $i * 40
+            $nm = [Text.Encoding]::ASCII.GetString($hdr, $o, 8).TrimEnd([char]0).Trim()
+            if (-not $nm) { $blank++ }
+            $names.Add($nm)
+            $rawSize = [BitConverter]::ToUInt32($hdr, $o + 16)
+            $rawPtr = [BitConverter]::ToUInt32($hdr, $o + 20)
+            $chars = [BitConverter]::ToUInt32($hdr, $o + 36)
+            if (($chars -band 0x20000000) -and $rawSize -gt $codeSize) { $codeSize = $rawSize; $codePtr = $rawPtr }
+        }
+        $all = $names -join ' '
+        $packer = ''; $strong = $false
+        if ($all -match '(?i)\.vmp\d') { $packer = 'VMProtect'; $strong = $true }
+        elseif ($all -match '(?i)\.themida|\.winlice') { $packer = 'Themida / WinLicense'; $strong = $true }
+        elseif ($all -match '(?i)\.enigma\d') { $packer = 'Enigma Protector'; $strong = $true }
+        elseif ($all -match '(?i)\.obsid') { $packer = 'Obsidium'; $strong = $true }
+        elseif ($blank -ge 2) { $packer = 'Themida-style (unnamed sections)'; $strong = $true }
+        elseif ($all -match '(?i)(^|\s)UPX\d') { $packer = 'UPX' }
+        elseif ($all -match '(?i)\.mpress\d') { $packer = 'MPRESS' }
+        elseif ($all -match '(?i)\.aspack|\.adata') { $packer = 'ASPack' }
+        elseif ($all -match '(?i)\.nsp\d') { $packer = 'NsPack' }
+        $entropy = 0
+        if ($codeSize -gt 4096) {
+            $len = [int][Math]::Min([long]$codeSize, 512KB)
+            $buf = New-Object byte[] $len
+            $fs.Position = $codePtr
+            $read = $fs.Read($buf, 0, $len)
+            $entropy = [Math]::Round([PCC.Util]::Entropy($buf, $read), 2)
+            if (-not $packer -and $entropy -ge 7.5) { $packer = 'encrypted code (unknown protector)' }
+        }
+        return [pscustomobject]@{ Packer = $packer; Strong = $strong; Entropy = $entropy }
+    } catch { return $null } finally { if ($fs) { $fs.Close() } }
+}
+
+function Get-PCCExecutables {
+    Initialize-PCCUtil
+    $cands = [ordered]@{}
+    foreach ($t in @($script:Data.Timeline)) {
+        if ($t.OnDisk -eq 'yes' -and $t.Program -match '(?i)\.exe$' -and (Test-PCCUserPath $t.Program) -and -not $cands.Contains($t.Program)) { $cands[$t.Program] = $t.LastRun }
+    }
+    foreach ($fl in @($script:Data.Files)) {
+        if ($fl.Path -match '(?i)\.(exe|dll|sys)$' -and -not $cands.Contains($fl.Path)) { $cands[$fl.Path] = $null }
+    }
+    foreach ($dl in @($script:Data.Downloads)) {
+        if ($dl.OnDisk -eq 'yes' -and $dl.File -match '(?i)\.(exe|dll|sys)$' -and -not $cands.Contains($dl.File)) { $cands[$dl.File] = $null }
+    }
+    foreach ($r in @(
+        @{ P = (Join-Path $env:USERPROFILE 'Downloads'); D = 2 }
+        @{ P = [Environment]::GetFolderPath('Desktop'); D = 2 }
+        @{ P = $env:TEMP; D = 1 }
+    )) {
+        if (-not $r.P -or -not (Test-Path -LiteralPath $r.P)) { continue }
+        foreach ($f in Get-ChildItem -LiteralPath $r.P -File -Recurse -Depth $r.D -Force -ErrorAction SilentlyContinue) {
+            if ($f.Extension -match '(?i)^\.(exe|dll|sys)$' -and -not $cands.Contains($f.FullName)) { $cands[$f.FullName] = $null }
+        }
+    }
+
+    $rows = New-Object System.Collections.Generic.List[object]
+    $n = 0
+    foreach ($p in @($cands.Keys)) {
+        if ($n -ge 250) { break }
+        $item = Get-Item -LiteralPath $p -ErrorAction SilentlyContinue
+        if (-not $item -or $item.PSIsContainer -or $item.Length -gt 60MB) { continue }
+        $pe = Get-PCCPeInfo $p
+        if (-not $pe) { continue }
+        $n++
+        $sig = Get-PCCSigner $p
+        $signed = $sig.Status -eq 'Valid'
+        $sha = ''
+        if (-not $signed -or $pe.Packer) {
+            try { $sha = (Get-FileHash -LiteralPath $p -Algorithm SHA1 -ErrorAction Stop).Hash.ToLowerInvariant() } catch { }
+        }
+        $signer = if ($signed) { $sig.Signer } else { $sig.Status }
+        $row = [pscustomobject]@{ LastRun = $cands[$p]; Path = $p; Protection = $pe.Packer; Entropy = $pe.Entropy; Signer = $signer; SHA1 = $sha; Flag = ''; Reason = '' }
+        if ($pe.Packer -and -not $signed) {
+            if ($pe.Strong) {
+                Set-PCCRowFlag $row 'High' "Protected with $($pe.Packer) and not signed."
+                Add-PCCFinding 'High' 'Protected programs' "Unsigned program protected with $($pe.Packer)" $p `
+                    'Paid cheat loaders are almost always wrapped in VMProtect, Themida or a similar protector and are never signed. Legit software that uses these protectors is normally signed.' $cands[$p]
+            } elseif ($pe.Packer -like 'encrypted*') {
+                Set-PCCRowFlag $row 'Medium' 'Code section is encrypted and the file is not signed.'
+                Add-PCCFinding 'Medium' 'Protected programs' 'Unsigned program with encrypted code' $p `
+                    "Code randomness $($pe.Entropy) of 8. Normal programs are around 6. Encrypted code means a protector or packer hides what it does." $cands[$p]
+            } else {
+                Set-PCCRowFlag $row 'Low' "Compressed with $($pe.Packer), not signed."
+            }
+        } elseif ($pe.Packer -and $pe.Strong) {
+            Set-PCCRowFlag $row 'Low' "Protected with $($pe.Packer), but signed by $($sig.Signer)."
+        }
+        $rows.Add($row)
+    }
+    $script:Data.Executables = Sort-PCCFlagged $rows @{ E = { if ($_.LastRun) { $_.LastRun } else { [datetime]::MinValue } }; Descending = $true }
+}
+
+function Test-PCCRandomName {
+    param([string]$Name)
+    if ($Name -notmatch '^[A-Za-z0-9]{6,32}$') { return $false }
+    $letters = $Name -replace '[^A-Za-z]', ''
+    $digits = ($Name -replace '[^0-9]', '').Length
+    $vowels = ($letters -replace '[^aeiouAEIOU]', '').Length
+    $upper = ($Name -creplace '[^A-Z]', '').Length
+    $lower = ($Name -creplace '[^a-z]', '').Length
+    if ($letters.Length -ge 6 -and ($vowels / [double]$letters.Length) -lt 0.15) { return $true }
+    if ($digits -ge 2 -and $upper -ge 2 -and $lower -ge 2) { return $true }
+    return $false
+}
+
+# Every service / driver install is logged as System event 7045, even when
+# the service is deleted afterwards (what kdmapper-style loaders do).
+function Get-PCCServiceInstalls {
+    $hklm = [Microsoft.Win32.Registry]::LocalMachine
+    $events = @()
+    try { $events = @(Get-WinEvent -FilterHashtable @{ LogName = 'System'; Id = 7045; StartTime = (Get-Date).AddDays(-180) } -MaxEvents 1000 -ErrorAction Stop) } catch { }
+    $rows = New-Object System.Collections.Generic.List[object]
+    $byKey = @{}
+    foreach ($ev in $events) {
+        $pr = @($ev.Properties | ForEach-Object { [string]$_.Value })
+        if ($pr.Count -lt 2) { continue }
+        $name = $pr[0]
+        $type = if ($pr.Count -gt 2) { $pr[2] } else { '' }
+        $path = $pr[1].Trim()
+        if ($path -match '(?i)^"?([^"]+?\.(sys|exe|dll))') { $path = $Matches[1] }
+        $path = $path.Replace('"', '')
+        $path = $path -replace '^\\\?\?\\', '' -replace '(?i)^\\SystemRoot\\', ($env:SystemRoot + '\')
+        if ($path -match '(?i)^system32\\') { $path = Join-Path $env:SystemRoot $path }
+        $isDriver = $path -match '(?i)\.sys$' -or $type -match '(?i)kernel|driver'
+        $k = $null
+        try { $k = $hklm.OpenSubKey("SYSTEM\CurrentControlSet\Services\$name") } catch { }
+        $exists = [bool]$k
+        if ($k) { $k.Close() }
+        # Events come newest first; repeats of the same driver collapse into one row.
+        $key = "$name|$path".ToLowerInvariant()
+        if ($byKey.ContainsKey($key)) { $byKey[$key].Installs++; continue }
+        $row = [pscustomobject]@{ When = $ev.TimeCreated; Name = $name; Type = $type; Installs = 1; StillInstalled = $(if ($exists) { 'yes' } else { 'REMOVED' }); Flag = ''; Reason = ''; Path = $path }
+        $byKey[$key] = $row
+        $evText = "$name -> $path"
+        if ($isDriver) {
+            $userPath = Test-PCCUserPath $path
+            if ($userPath) {
+                Set-PCCRowFlag $row 'High' 'Kernel driver installed from a user folder.'
+                Add-PCCFinding 'High' 'Driver installs' 'Kernel driver was installed from a user folder' $evText `
+                    'Real drivers install from Windows or Program Files. Cheat driver loaders drop their driver in Temp, Downloads or similar.' $ev.TimeCreated
+            }
+            $file = ($path -split '\\')[-1].ToLowerInvariant()
+            if ($script:VulnDrivers.ContainsKey($file)) {
+                $vd = $script:VulnDrivers[$file]
+                Set-PCCRowFlag $row $vd[0] $vd[1]
+                Add-PCCFinding $vd[0] 'Driver installs' "Known abusable driver was installed: $file" $evText $vd[1] $ev.TimeCreated
+            }
+            if (-not $exists -and ($userPath -or ((Test-PCCRandomName $name) -and $path -notmatch '(?i)\\Program Files'))) {
+                Set-PCCRowFlag $row 'High' 'Installed, then removed.'
+                Add-PCCFinding 'High' 'Driver installs' 'A kernel driver was installed and later removed' $evText `
+                    'Cheat driver loaders install a driver for a moment, then delete the service to hide it.' $ev.TimeCreated
+            }
+        }
+        $hit = Get-PCCKeywordHit ("$name " + (Get-PCCMatchText $path))
+        if ($hit) {
+            Set-PCCRowFlag $row $hit.Severity $hit.Label
+            Add-PCCFinding $hit.Severity 'Driver installs' "Installed service matches '$($hit.Match)'" $evText $hit.Label $ev.TimeCreated
+        }
+        if ($isDriver -or $row.Flag) { $rows.Add($row) }
+    }
+    $script:Data.ServiceInstalls = Sort-PCCFlagged $rows @{ E = 'When'; Descending = $true }
+}
+
+function Test-PCCRecentRestart {
+    $boot = (Get-CimInstance Win32_OperatingSystem).LastBootUpTime
+    $mins = [int]((Get-Date) - $boot).TotalMinutes
+    if ($script:Data.System) { $script:Data.System.MinutesSinceRestart = $mins }
+    if ($mins -ge 30) { return }
+    $serious = @($script:Findings | Where-Object { $_.Severity -in 'Critical', 'High' })
+    $ev = "Restarted $mins minutes before the scan ($($boot.ToString('yyyy-MM-dd HH:mm')))"
+    if ($serious.Count) {
+        $why = 'Restarting unloads a running cheat and its driver, so nothing shows as running during the check. The other findings show what was there before.'
+        Set-PCCKvFlag 'System' 'MinutesSinceRestart' 'Medium' $why
+        Add-PCCFinding 'Medium' 'Timing' 'PC was restarted right before the check, and cheat traces were found' $ev $why $boot
+    } else {
+        $why = 'Restarting unloads any running cheat before a check.'
+        Set-PCCKvFlag 'System' 'MinutesSinceRestart' 'Low' $why
+        Add-PCCFinding 'Low' 'Timing' 'PC was restarted right before the check' $ev $why $boot
     }
 }
 
@@ -1584,8 +2003,24 @@ function Get-PCCDownloads {
 function Send-PCCReport {
     param($Report, [string]$Name, [string]$Url)
     try { [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12 } catch { }
-    $payload = @{ name = $Name; report = $Report } | ConvertTo-Json -Depth 8 -Compress
+    $ev = @{}
+    foreach ($k in @($Report.Evidence.Keys)) { $ev[$k] = $Report.Evidence[$k] }
+    $sum = [ordered]@{}
+    foreach ($k in @($Report.Summary.Keys)) { $sum[$k] = $Report.Summary[$k] }
+    $up = [ordered]@{ Summary = $sum; Findings = $Report.Findings; Evidence = $ev; SkippedChecks = $Report.SkippedChecks }
+    $payload = @{ name = $Name; report = $up } | ConvertTo-Json -Depth 8 -Compress
     $bytes = [Text.Encoding]::UTF8.GetBytes($payload)
+    $keep = 1500
+    while ($bytes.Length -gt 4200000 -and $keep -ge 25) {
+        foreach ($t in 'Amcache', 'Downloads', 'Prefetch', 'Timeline', 'Executables', 'RegistryHistory', 'ServiceInstalls') {
+            $rows = @($ev[$t])
+            if ($rows.Count -gt $keep) { $ev[$t] = @(@($rows | Where-Object { $_.Flag }) + @($rows | Where-Object { -not $_.Flag } | Select-Object -First $keep)) }
+        }
+        $sum.Trimmed = 'Long lists were shortened to fit the upload limit. Flagged rows were all kept.'
+        $payload = @{ name = $Name; report = $up } | ConvertTo-Json -Depth 8 -Compress
+        $bytes = [Text.Encoding]::UTF8.GetBytes($payload)
+        $keep = [int]($keep / 2)
+    }
     try {
         $resp = Invoke-RestMethod -Uri $Url -Method Post -ContentType 'application/json; charset=utf-8' -Body $bytes -TimeoutSec 90 -ErrorAction Stop
     } catch {
@@ -1682,6 +2117,10 @@ function New-PCCHtml {
     $body = @(
         (& $section "Findings ($($Findings.Count))" (ConvertTo-PCCTable $Findings @('Severity', 'Category', 'Title', 'Evidence', 'When', 'Why') 'No findings.') $null '' $true)
         (& $section "Programs run in the last $($script:Days) days ($(@($d.Timeline).Count))" ($prefetchInfo + (ConvertTo-PCCTable $d.Timeline @('LastRun', 'Program', 'Sources', 'OnDisk', 'Signer', 'Flag'))) $d.Timeline)
+        (& $section "Prefetch: run counts and last 8 run times ($(@($d.Prefetch).Count))" (ConvertTo-PCCTable $d.Prefetch @('LastRun', 'Program', 'RunCount', 'EarlierRuns', 'FirstSeen', 'Flag', 'Reason')) $d.Prefetch)
+        (& $section "Amcache: programs Windows recorded, with SHA1 ($(@($d.Amcache).Count))" (ConvertTo-PCCTable $d.Amcache @('FirstSeen', 'Path', 'Publisher', 'SHA1', 'OnDisk', 'Flag', 'Reason')) $d.Amcache)
+        (& $section "Executables in user folders: protection, signer, SHA1 ($(@($d.Executables).Count))" (ConvertTo-PCCTable $d.Executables @('LastRun', 'Path', 'Protection', 'Entropy', 'Signer', 'SHA1', 'Flag', 'Reason')) $d.Executables)
+        (& $section "Driver and service installs, last 180 days ($(@($d.ServiceInstalls).Count))" (ConvertTo-PCCTable $d.ServiceInstalls @('When', 'Name', 'Type', 'Installs', 'StillInstalled', 'Flag', 'Reason', 'Path')) $d.ServiceInstalls)
         (& $section 'Flagged files on disk' (ConvertTo-PCCTable $d.Files @('Modified', 'Path', 'SizeKB')))
         (& $section "Recycle Bin ($(@($d.RecycleBin).Count))" (ConvertTo-PCCTable $d.RecycleBin @('Deleted', 'Name', 'From', 'Flag') 'Empty.') $d.RecycleBin)
         (& $section "Downloads and opened files ($(@($d.Downloads).Count))" (ConvertTo-PCCTable $d.Downloads @('When', 'File', 'Source', 'Origin', 'OnDisk', 'Flag')) $d.Downloads)
@@ -1697,7 +2136,7 @@ function New-PCCHtml {
         (& $section "USB devices ($(@($d.Usb).Count), $($d.MouseCount) mice)" (ConvertTo-PCCTable $d.Usb @('Name', 'VID', 'PID', 'Flag', 'Reason', 'ID')) $d.Usb)
         (& $section "Monitors ($(@($d.Monitors).Count))" (ConvertTo-PCCTable $d.Monitors @('Name', 'Maker', 'Serial', 'Connection', 'Flag', 'Reason', 'ID')) $d.Monitors)
         (& $section 'Game accounts on this PC' (ConvertTo-PCCTable $d.Accounts @('Game', 'Account', 'Detail', 'Link') 'None found.'))
-        (& $section 'System' (ConvertTo-PCCKeyValue $d.System))
+        (& $section 'System' (ConvertTo-PCCKeyValue $d.System $kvf['System']) $null 'System')
         (& $section 'Checks that could not run' (ConvertTo-PCCTable $script:StepErrors.ToArray() @('Check', 'Error') 'All checks ran.'))
     ) -join "`n"
 
@@ -1804,6 +2243,7 @@ function Invoke-PCCheckPro {
     Write-Host '   - Run box and Explorer address bar history' -ForegroundColor Gray
     Write-Host '   - Input drivers, Python packages and model files used by AI aimbots, hosts file' -ForegroundColor Gray
     Write-Host '   - Hardware IDs (SMBIOS UUID, MAC overrides, disk serials)' -ForegroundColor Gray
+    Write-Host '   - Amcache program inventory and file hashes, Prefetch details, driver install history' -ForegroundColor Gray
     Write-Host '   - Event logs (Defender detections, log clearing), Steam / R6 account IDs' -ForegroundColor Gray
     Write-Host "  The report is saved to: $OutDir" -ForegroundColor Gray
     if (-not $NoUpload) {
@@ -1833,7 +2273,8 @@ function Invoke-PCCheckPro {
     Invoke-PCCStep 'System info' { Get-PCCSystemInfo }
     Invoke-PCCStep 'BAM run history' { Get-PCCBamEntries }
     Invoke-PCCStep 'User run history (UserAssist, MuiCache, AppCompat)' { Get-PCCUserRunHistory }
-    Invoke-PCCStep 'Prefetch' { Get-PCCPrefetch }
+    Invoke-PCCStep 'Prefetch (run counts, run times, loaded files)' { Get-PCCPrefetch }
+    Invoke-PCCStep 'Amcache (program inventory with hashes)' { Get-PCCAmcache }
     Invoke-PCCStep 'Recent files' { Get-PCCRecentFiles }
     Invoke-PCCStep 'Analysing run history' { Test-PCCExecHistory }
     Invoke-PCCStep 'Scanning folders for cheat files' { Find-PCCFiles }
@@ -1841,6 +2282,7 @@ function Invoke-PCCheckPro {
     Invoke-PCCStep 'Running programs' { Get-PCCProcesses }
     Invoke-PCCStep 'Installed programs' { Get-PCCInstalledSoftware }
     Invoke-PCCStep 'Kernel drivers' { Get-PCCDrivers }
+    Invoke-PCCStep 'Driver and service installs' { Get-PCCServiceInstalls }
     Invoke-PCCStep 'Boot and trace settings' { Get-PCCBootSecurity }
     Invoke-PCCStep 'Defender' { Get-PCCDefender }
     Invoke-PCCStep 'Event log clearing' { Get-PCCEventLogTampering }
@@ -1849,7 +2291,9 @@ function Invoke-PCCheckPro {
     Invoke-PCCStep 'Downloads and registry history' { Get-PCCDownloads }
     Invoke-PCCStep 'Input injection / AI aimbot tools' { Get-PCCInputAndAimTools }
     Invoke-PCCStep 'Hardware IDs (spoofer traces)' { Get-PCCHwidTraces }
+    Invoke-PCCStep 'Executables: protection and hashes' { Get-PCCExecutables }
     Invoke-PCCStep 'DMA protection (BIOS / firmware cross-check)' { Get-PCCDmaProtection }
+    Invoke-PCCStep 'Restart timing' { Test-PCCRecentRestart }
     Invoke-PCCStep 'Game accounts' { Get-PCCAccounts }
 
     $findings = @($script:Findings | Sort-Object @{ E = { $script:SevRank[$_.Severity] } }, Category, Title)

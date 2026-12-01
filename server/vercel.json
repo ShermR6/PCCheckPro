@@ -3,6 +3,7 @@
     { "source": "/", "destination": "/api/reports" },
     { "source": "/login", "destination": "/api/login" },
     { "source": "/logout", "destination": "/api/logout" },
+    { "source": "/hashes", "destination": "/api/hashes" },
     { "source": "/r/:code/delete", "destination": "/api/delete?code=:code" },
     { "source": "/r/:code", "destination": "/api/view?code=:code" }
   ],

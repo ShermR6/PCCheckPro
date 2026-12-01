@@ -38,6 +38,6 @@ export default async function handler(req, res) {
   res.end(page('PC Check reports', `
 <div class="bar"><h1>PC Check reports <span class="muted" style="font-size:14px;font-weight:400">${total} total</span></h1>
 <div><form class="inline" method="get" action="/"><input name="q" value="${esc(q)}" placeholder="Code, name or PC"> <button class="ghost" type="submit">Search</button></form>
-<a href="/logout" class="muted" style="margin-left:12px">Sign out</a></div></div>
+<a href="/hashes" style="margin-left:12px">Known cheat hashes</a><a href="/logout" class="muted" style="margin-left:12px">Sign out</a></div></div>
 ${tableHtml}`));
 }

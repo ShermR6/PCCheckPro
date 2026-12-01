@@ -68,3 +68,35 @@ export async function deleteReport(code) {
   const idx = (await listReports()).filter((m) => m.code === code).map((m) => m.pathname);
   await del([`reports/${code}/report.json`, ...idx]);
 }
+
+// Known cheat hashes: one marker blob per SHA1, label in the name.
+export const SHA1_RE = /^[0-9a-f]{40}$/;
+
+export async function listHashes() {
+  const out = new Map();
+  let cursor;
+  for (let page = 0; page < 10; page++) {
+    const r = await list({ prefix: 'hashes/', limit: 1000, cursor });
+    for (const b of r.blobs) {
+      const [sha, label] = b.pathname.slice('hashes/'.length).split('~');
+      if (SHA1_RE.test(sha)) out.set(sha, { label: unb64(label), pathname: b.pathname, date: b.uploadedAt });
+    }
+    if (!r.hasMore) break;
+    cursor = r.cursor;
+  }
+  return out;
+}
+
+export async function addHash(sha, label) {
+  await removeHash(sha);
+  await put(`hashes/${sha}~${b64(label || 'cheat')}`, '1', {
+    access: 'private', contentType: 'text/plain', addRandomSuffix: false, allowOverwrite: true,
+  });
+}
+
+export async function removeHash(sha) {
+  const old = [];
+  const r = await list({ prefix: `hashes/${sha}~`, limit: 100 });
+  for (const b of r.blobs) old.push(b.pathname);
+  if (old.length) await del(old);
+}

@@ -1,7 +1,7 @@
 import { newCode, saveReport, stamp } from '../lib/store.js';
 
 const VERDICTS = new Set(['FLAGGED', 'SUSPICIOUS', 'REVIEW', 'CLEAN']);
-const MAX_BYTES = 3_500_000;
+const MAX_BYTES = 4_300_000;
 
 // Best effort only: serverless instances don't share memory. It still stops a
 // single script hammering one warm instance.

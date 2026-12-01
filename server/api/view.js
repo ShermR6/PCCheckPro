@@ -1,6 +1,6 @@
 import { requireAuth } from '../lib/auth.js';
 import { page, renderReport } from '../lib/html.js';
-import { CODE_RE, listReports, loadReport } from '../lib/store.js';
+import { CODE_RE, listHashes, listReports, loadReport } from '../lib/store.js';
 
 export default async function handler(req, res) {
   if (!requireAuth(req, res)) return;
@@ -24,5 +24,6 @@ export default async function handler(req, res) {
   const meta = (await listReports()).find((m) => m.code === code) || { code, name: '', date: null };
   res.setHeader('Content-Type', 'text/html; charset=utf-8');
   res.setHeader('Content-Security-Policy', "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'");
-  res.end(renderReport(meta, report));
+  const known = await listHashes().catch(() => new Map());
+  res.end(renderReport(meta, report, known));
 }

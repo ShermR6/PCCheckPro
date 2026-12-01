@@ -39,6 +39,11 @@ A typical run takes 15 to 60 seconds.
 | DMA protection (BIOS) | IOMMU (Intel VT-d / AMD-Vi, read from the BIOS's ACPI tables), Kernel DMA Protection, VBS, Memory Integrity, Secure Boot, CPU virtualization, TPM, vulnerable-driver blocklist, DMA device policy | Cross-checked against DMA traces: IOMMU off plus DMA traces is High, every protection off is Medium, IOMMU off alone is Low |
 | Downloads | Chrome, Edge, Brave, Vivaldi, Opera and Firefox download history (including rows left behind after history was cleared), the "downloaded from the internet" mark on files still on disk, and the registry's Open/Save dialog history | Cheat-named runnable files (exe, dll, scripts, archives, firmware), with the site they came from and whether they've since been deleted |
 | Registry history | Run box (Win+R), Explorer address bar, which program last used an Open/Save dialog in which folder | Cheat-named entries |
+| Prefetch (parsed) | Run count, last 8 run times and every file each program loaded | A game that loaded a DLL from Downloads, Desktop, Documents or Temp (injection); cheat-named DLLs loaded from user folders |
+| Amcache | Windows' inventory of programs that have run, with each file's SHA1, kept even after the file is deleted | Cheat-named programs, and any SHA1 staff marked as a known cheat (renaming doesn't help) |
+| Protected programs | PE sections and code randomness of programs in user folders | Unsigned programs wrapped in VMProtect, Themida, Enigma or Obsidium (how paid loaders ship), or with encrypted code |
+| Driver installs | Every driver install in the last 180 days (System event 7045), with install counts | Drivers installed from user folders, known abusable drivers, drivers installed and then removed |
+| Restart timing | Minutes since the last restart | A restart right before the check, Medium when cheat traces were also found |
 | Disguised DMA cards | Every PCIe device's class, link and child devices | A "network card" with no working network adapter, an NVMe controller with no drive, a device Windows cannot run, blank subsystem IDs |
 | KMBox / Makcu | USB IDs and which devices share one physical box | MAKCU's CH343 control port, and any serial control chip that is the same physical device as a mouse |
 | Fusers | Monitor name, maker, serial, connection | Fuser names, displays with no model name, two displays with the same identity (copied EDID) |
@@ -69,6 +74,8 @@ Findings are leads, not proof. Files can be renamed, hardware can be spoofed, an
 ## For staff: viewing reports
 
 Reports land at https://pccheck-reports.vercel.app. Sign in with the staff password to see every report, newest first, with the code, name, PC, verdict and finding counts. Search by code or name, open a report for the full evidence, download its JSON, or delete it.
+
+**Known cheat hashes.** In a report's Amcache or Executables section, press **Mark as cheat** next to a file you've confirmed is a cheat. Its SHA1 goes on the list at `/hashes`, and every report (old and new) that contains that file is flagged as a known cheat with verdict FLAGGED, even if the file was renamed or deleted. You can also add hashes by hand on `/hashes`.
 
 The service code is in [`server/`](server/): Vercel functions with private Vercel Blob storage. Reports are rendered from their JSON on the server; uploaded HTML is never stored or shown. To change the password, update `ADMIN_PASSWORD` in the Vercel project settings and redeploy, which signs everyone out.
 

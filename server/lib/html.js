@@ -1,6 +1,9 @@
 // Every value that came from an uploaded report goes through esc(). Uploaded
 // HTML is never stored or served: reports are rendered here from their JSON.
 
+const SHA1_RX = /^[0-9a-f]{40}$/;
+const leaf = (p) => String(p || '').split('\\').pop();
+
 export const esc = (v) =>
   String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 
@@ -62,7 +65,7 @@ h1 .code{font-size:20px}
 input,button{font:inherit;color:var(--text);background:#0f1216;border:1px solid var(--line);border-radius:8px;padding:8px 12px}
 button{cursor:pointer;background:#e6e8eb;color:#0d0f12;border-color:#e6e8eb;font-weight:600}
 button.danger{background:var(--crit);border-color:var(--crit);color:#fff}button.ghost{background:transparent;color:var(--text);border-color:var(--line)}
-form.inline{display:inline}.login{max-width:360px;margin:12vh auto}.login input{width:100%;margin:10px 0}
+form.inline{display:inline}button.mini{padding:3px 9px;font-size:12px;white-space:nowrap}.login{max-width:360px;margin:12vh auto}.login input{width:100%;margin:10px 0}
 footer{margin-top:28px;color:var(--muted);font-size:12px}
 </style></head><body><main>${body}</main></body></html>`;
 }
@@ -85,6 +88,11 @@ export function table(rows, columns, empty = 'Nothing found.') {
 }
 
 function cell(col, v) {
+  if (col === 'Mark') {
+    if (!v || !v.sha) return '<td></td>';
+    const action = v.known ? 'remove' : 'add';
+    return `<td><form method="post" action="/api/hash" class="inline"><input type="hidden" name="sha1" value="${esc(v.sha)}"><input type="hidden" name="label" value="${esc(v.label)}"><input type="hidden" name="back" value="/r/${esc(v.code)}"><input type="hidden" name="action" value="${action}"><button class="mini${v.known ? ' ghost' : ''}" type="submit">${v.known ? 'Unmark' : 'Mark as cheat'}</button></form></td>`;
+  }
   const s = fmtValue(v);
   if ((col === 'Severity' || col === 'Flag') && SEVS.has(s)) return `<td><span class="sev s-${s}">${s}</span></td>`;
   if (col === 'Link' && /^https:\/\/(stats\.cc|steamcommunity\.com)\//.test(s)) {
@@ -114,13 +122,35 @@ export function section(title, body, { rows = null, kvFlags = null, open = false
 
 const count = (x) => asArray(x).length;
 
-export function renderReport(meta, r) {
+export function renderReport(meta, r, known = new Map()) {
   const s = r.Summary || {};
   const d = r.Evidence || {};
   const sys = d.System || {};
   const kv = d.KvFlags || {};
-  const findings = asArray(r.Findings);
-  const verdict = ['FLAGGED', 'SUSPICIOUS', 'REVIEW', 'CLEAN'].includes(s.Verdict) ? s.Verdict : 'REVIEW';
+  // Files whose SHA1 staff marked as a cheat: flagged Critical whatever their name.
+  const annotate = (rows) => asArray(rows).map((row) => {
+    const sha = String(row?.SHA1 || '').toLowerCase();
+    const ok = SHA1_RX.test(sha);
+    const k = ok ? known.get(sha) : null;
+    const out = { ...row, Mark: ok ? { sha, label: leaf(row?.Path), known: !!k, code: meta.code } : null };
+    if (k) { out.Flag = 'Critical'; out.Reason = `Known cheat file: ${k.label}. ${row?.Reason || ''}`.trim(); }
+    return out;
+  });
+  const amc = annotate(d.Amcache);
+  const exes = annotate(d.Executables);
+  const seen = new Set();
+  const knownHits = [...exes, ...amc].filter((x) => x.Mark?.known && !seen.has(x.Mark.sha) && seen.add(x.Mark.sha));
+  const findings = [
+    ...knownHits.map((x) => ({
+      Severity: 'Critical', Category: 'Known cheat hash', Title: `File matches a known cheat: ${known.get(x.Mark.sha).label}`,
+      Evidence: `${x.Path} (SHA1 ${x.Mark.sha})`, When: x.LastRun || x.FirstSeen || '',
+      Why: 'Same SHA1 as a file staff marked as a cheat, so renaming or deleting it does not help.',
+    })),
+    ...asArray(r.Findings),
+  ];
+  let verdict = ['FLAGGED', 'SUSPICIOUS', 'REVIEW', 'CLEAN'].includes(s.Verdict) ? s.Verdict : 'REVIEW';
+  let verdictText = s.VerdictText;
+  if (knownHits.length) { verdict = 'FLAGGED'; verdictText = `Matches ${knownHits.length} known cheat file${knownHits.length > 1 ? 's' : ''}. ${s.VerdictText || ''}`; }
   const counts = ['Critical', 'High', 'Medium', 'Low']
     .map((k) => `<div class="cnt"><span class="sev s-${k}">${k}</span><b>${esc(parseInt(s.Counts?.[k], 10) || 0)}</b></div>`).join('');
   const defender = keyValue(d.Defender) + '<h4>Exclusions</h4>' + table(d.DefenderExclusions, ['Type', 'Value'], 'None.') +
@@ -134,10 +164,15 @@ export function renderReport(meta, r) {
 <div class="bar"><a href="/">&larr; All reports</a><a href="/r/${esc(meta.code)}?format=json">Download JSON</a></div>
 <h1>Report <span class="code">${esc(meta.code)}</span>${meta.name ? ' &middot; ' + esc(meta.name) : ''}</h1>
 <div class="muted">${esc(sys.Computer)} &middot; ${esc(sys.User)} &middot; scanned ${esc(s.Generated)} (player's clock) &middot; uploaded ${esc(fmtDate(meta.date))} &middot; ${esc(s.Tool)} &middot; ${esc(s.Seconds)}s</div>
+${s.Trimmed ? `<p class="note">${esc(s.Trimmed)}</p>` : ''}
 ${s.Admin ? '' : '<p class="note">Ran without administrator rights. BAM, Prefetch, boot settings, Security log and Defender exclusions were skipped, so this report is incomplete.</p>'}
-<div class="top"><div class="verdict"><span class="muted">Verdict</span><b class="v-${verdict}">${verdict}</b><span class="muted">${esc(s.VerdictText)}</span></div><div class="counts">${counts}</div></div>
+<div class="top"><div class="verdict"><span class="muted">Verdict</span><b class="v-${verdict}">${verdict}</b><span class="muted">${esc(verdictText)}</span></div><div class="counts">${counts}</div></div>
 ${section(`Findings (${findings.length})`, table(findings, ['Severity', 'Category', 'Title', 'Evidence', 'When', 'Why'], 'No findings.'), { open: true })}
 ${section(`Programs run (${count(d.Timeline)})`, prefetch + table(d.Timeline, ['LastRun', 'Program', 'Sources', 'OnDisk', 'Signer', 'Flag']), { rows: d.Timeline })}
+${section(`Prefetch: run counts and last 8 run times (${count(d.Prefetch)})`, table(d.Prefetch, ['LastRun', 'Program', 'RunCount', 'EarlierRuns', 'FirstSeen', 'Flag', 'Reason']), { rows: d.Prefetch })}
+${section(`Amcache: programs Windows recorded, with SHA1 (${count(amc)})`, table(amc, ['FirstSeen', 'Path', 'Publisher', 'SHA1', 'OnDisk', 'Flag', 'Reason', 'Mark']), { rows: amc })}
+${section(`Executables in user folders: protection, signer, SHA1 (${count(exes)})`, table(exes, ['LastRun', 'Path', 'Protection', 'Entropy', 'Signer', 'SHA1', 'Flag', 'Reason', 'Mark']), { rows: exes })}
+${section(`Driver and service installs, last 180 days (${count(d.ServiceInstalls)})`, table(d.ServiceInstalls, ['When', 'Name', 'Type', 'Installs', 'StillInstalled', 'Flag', 'Reason', 'Path']), { rows: d.ServiceInstalls })}
 ${section('Flagged files on disk', table(d.Files, ['Modified', 'Path', 'SizeKB']))}
 ${section(`Recycle Bin (${count(d.RecycleBin)})`, table(d.RecycleBin, ['Deleted', 'Name', 'From', 'Flag'], 'Empty.'), { rows: d.RecycleBin })}
 ${section(`Downloads and opened files (${count(d.Downloads)})`, table(d.Downloads, ['When', 'File', 'Source', 'Origin', 'OnDisk', 'Flag']), { rows: d.Downloads })}
@@ -153,7 +188,7 @@ ${section(`PCIe devices (${count(d.Pci)})`, table(d.Pci, ['Name', 'Class', 'Link
 ${section(`USB devices (${count(d.Usb)}, ${esc(d.MouseCount ?? '?')} mice)`, table(d.Usb, ['Name', 'VID', 'PID', 'Flag', 'Reason', 'ID']), { rows: d.Usb })}
 ${section(`Monitors (${count(d.Monitors)})`, table(d.Monitors, ['Name', 'Maker', 'Serial', 'Connection', 'Flag', 'Reason', 'ID']), { rows: d.Monitors })}
 ${section('Game accounts on this PC', table(d.Accounts, ['Game', 'Account', 'Detail', 'Link'], 'None found.'))}
-${section('System', keyValue(sys))}
+${section('System', keyValue(sys, kv.System), { kvFlags: kv.System })}
 ${section('Checks that could not run', table(r.SkippedChecks, ['Check', 'Error'], 'All checks ran.'))}
 <footer>Findings are leads, not proof. The player's PC produced this data, so a determined player could have altered the script that made it.</footer>`;
   return page(`PC Check ${meta.code}`, body, { wide: true });
