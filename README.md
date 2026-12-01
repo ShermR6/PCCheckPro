@@ -1,228 +1,87 @@
-# PC Check Pro v2.0 - Enhanced Anti-Cheat Diagnostic Tool
+# PC Check Pro
 
-A comprehensive PowerShell-based diagnostic tool designed to detect DMA hardware, cheat software traces, and suspicious system configurations on Windows PCs.
+A read-only Windows check for cheat software, DMA cheat hardware, input-spoofing boxes and trace cleaning. Run it, and it writes a report to your Desktop that you can share with whoever asked for the check.
 
----
+It changes nothing, deletes nothing and uploads nothing.
 
-## ⚠️ IMPORTANT: CONSENT & PRIVACY NOTICE
+## Run it
 
-This tool performs **read-only** system diagnostics. It does NOT modify files, install programs, or send data without explicit user consent.
+Open PowerShell and paste:
 
-### What This Tool Does:
-- ✅ Scans registry entries (BAM, RecentDocs, AppCompat)
-- ✅ Analyzes hardware configuration (PCIe devices, GPUs)
-- ✅ Checks for known cheat file patterns and DMA signatures
-- ✅ Generates a local JSON report and human-readable summary
-
-### What This Tool Does NOT Do:
-- ❌ Modify system files or settings
-- ❌ Install software or drivers
-- ❌ Access personal documents/photos
-- ❌ Send data to external servers without explicit configuration
-
-**Always run this tool with the target user's knowledge and consent.**
-
----
-
-## 🔐 TOKEN-BASED ACCESS CONTROL (Option 3)
-
-This version uses rotating tokens for secure access control. Tokens are automatically generated every Sunday at midnight UTC via GitHub Actions.
-
-### For Administrators:
-1. **Assign tokens** to each authorized user from `tokens.txt`
-2. **Send tokens privately** via email, Discord DM, or encrypted message
-3. **Monitor rotation**: New tokens appear on Sundays; notify users if needed
-4. **Revoke access instantly** by editing `tokens.txt` on GitHub
-
-### For Users:
-1. Set your assigned token as an environment variable before running:
-   ```powershell
-   $env:PCCHECK_TOKEN = "user_1|a1b2c3d4e5f6g7h8i9j0k1l2m3n4o5p6q7r8s9t0u1v2w3x4y5z6"
-   ```
-2. Run the script (see below)
-
-**Tokens expire after 1 year and are automatically rotated.**
-
----
-
-## 🚀 Quick Start
-
-### Prerequisites
-- Windows 10/11 (PowerShell 5.1+)
-- Administrator privileges for full detection accuracy
-
-### Installation
-
-#### Option A: Direct Download & Run
 ```powershell
-# Clone or download the repository
-git clone https://github.com/YOUR_USERNAME/PCCheckPro.git
-cd PCCheckPro
-
-# Set your token (replace with your assigned token)
-$env:PCCHECK_TOKEN = "user_1|your_actual_token_here"
-
-# Run with bypassed execution policy
-.\PCCheckPro.ps1 -ExecutionPolicy Bypass
+irm https://raw.githubusercontent.com/ShermR6/PCCheckPro/main/PCCheckPro.ps1 | iex
 ```
 
-#### Option B: One-Liner (with token)
+It asks to reopen as administrator. Say yes: without admin it can't read Windows' program-run history (BAM, Prefetch) or boot settings, and the report will say the check was limited.
+
+When it finishes, the report opens in your browser. Two files are saved on your Desktop:
+
+- `PCCheck_<PC name>_<date>.html` is the report to share.
+- `PCCheck_<PC name>_<date>.json` has the same data in machine-readable form.
+
+A typical run takes 15 to 60 seconds.
+
+## What it checks
+
+| Area | What it looks at | What gets flagged |
+|---|---|---|
+| Program-run history | BAM, Prefetch, UserAssist, MuiCache, Compatibility Assistant, AppSwitched | Cheat, injector, spoofer, loader and macro names; programs run from user folders and then deleted |
+| Files | Desktop, Downloads, Documents, Temp, AppData, ProgramData, other drives (shallow) | Cheat-named files, `.tlscan` files, FPGA firmware files, unsigned `.sys` drivers in user folders |
+| Recent files and Recycle Bin | RecentDocs, Recent shortcuts, Recycle Bin item names | Cheat-named or `.tlscan` items |
+| Running and installed programs | Process list, Uninstall registry keys | Cheat tools, macro tools, debuggers |
+| Kernel drivers | Every registered driver, signature of every running one | Drivers loaded from user folders, unsigned drivers, known abusable drivers used by kdmapper-style loaders |
+| DMA hardware | PCIe devices, USB devices | Xilinx/FPGA devices, FT601 USB bridges, devices Windows can't drive |
+| Input boxes | USB vendor IDs | CH340/CH9329, CP210x, Arduino, ESP32 and similar chips used to build KMBox/Makcu-style boxes |
+| Fusers | Monitor names | Displays named like a fuser |
+| Boot security | bcdedit, Secure Boot, Memory Integrity | Test-signing, disabled integrity checks, kernel debugging |
+| Trace tampering | BAM and SysMain services, Prefetch setting and history, USN journal, event logs | Disabled tracing, cleared Prefetch, cleared event logs |
+| Defender | Status, exclusions, detections, settings changes | Exclusions for cheat folders or whole drives, HackTool detections, protection turned off |
+| Accounts | Rainbow Six Siege profile folders, Steam logins | Listed with profile links (not scored) |
+
+## Reading the report
+
+Each finding has a severity:
+
+- **Critical:** strong cheat indicator, such as an FPGA device on the PCIe bus, a `.tlscan` file, or DMA/KMBox software.
+- **High:** a cheat-named program that ran or exists, test-signing, a cleared event log, a broad Defender exclusion.
+- **Medium:** worth a question, such as a loader/macro tool, an unsigned driver, Defender turned off, or a cleared Prefetch.
+- **Low:** usually innocent, such as debuggers, common abusable drivers (MSI Afterburner, RGB tools), or a deleted program from Downloads.
+
+The verdict is the highest severity found: **FLAGGED** (critical), **SUSPICIOUS** (high), **REVIEW** (medium) or **CLEAN**.
+
+Findings are leads, not proof. Files can be renamed, hardware can be spoofed, and things like AutoHotkey or MSI Afterburner have normal uses. Read the evidence and ask about it before deciding anything.
+
+## Options
+
+When you run it as a downloaded file:
+
 ```powershell
-$env:PCCHECK_TOKEN = "user_1|your_actual_token_here"; iwr -useb https://raw.githubusercontent.com/YOUR_USERNAME/PCCheckPro/main/PCCheckPro.ps1 | iex
+.\PCCheckPro.ps1 -Days 14 -OutDir C:\Reports -NoOpen -Yes
 ```
 
----
+For the one-liner, set the same options as environment variables first:
 
-## 📋 Usage Examples
-
-### Basic Scan (with token)
 ```powershell
-$env:PCCHECK_TOKEN = "user_1|your_token"
-.\PCCheckPro.ps1 -ExecutionPolicy Bypass
+$env:PCCHECK_DAYS = 14; irm https://raw.githubusercontent.com/ShermR6/PCCheckPro/main/PCCheckPro.ps1 | iex
 ```
 
-### With Email Report Delivery
-```powershell
-$env:PCCHECK_TOKEN = "user_1|your_token"
-.\PCCheckPro.ps1 -EmailReport `
-    -FromAddress "youremail@example.com" `
-    -ToAddress "admin@example.com"
-```
+| Option | Env var | Default | Meaning |
+|---|---|---|---|
+| `-Days` | `PCCHECK_DAYS` | 30 | How far back the program timeline and event-log checks look |
+| `-OutDir` | `PCCHECK_OUTDIR` | Desktop | Where the report is saved |
+| `-NoOpen` | `PCCHECK_NOOPEN=1` | off | Don't open the report when done |
+| `-Yes` | `PCCHECK_YES=1` | off | Skip the start prompt (and skip elevation) |
 
-### JSON-Only Output (for automation)
-```powershell
-$env:PCCHECK_TOKEN = "user_1|your_token"
-.\PCCheckPro.ps1 -JSONOutputOnly
-# Output saved to: C:\Users\YourName\AppData\Local\Temp\PCCheck_XXXXX\report.json
-```
+## Limits
 
-### Custom SMTP Settings
-```powershell
-$env:PCCHECK_TOKEN = "user_1|your_token"
-.\PCCheckPro.ps1 -SMTPServer "smtp.gmail.com" -SMTPPort 587 `
-    -FromAddress "you@example.com" -ToAddress "admin@example.com"
-```
+- The report is a local file, so the person who ran it could edit it. If that matters, watch them run it on a screen share.
+- DMA cards with custom firmware can impersonate ordinary devices, so a clean hardware section doesn't rule DMA out.
+- It only reads what Windows records. A fresh Windows install or a second PC leaves little to find.
 
----
+## Requirements
 
-## 🔍 Detection Capabilities
+Windows 10 or 11 with Windows PowerShell 5.1 (built in) or PowerShell 7.
 
-| Category | What It Checks For |
-|----------|-------------------|
-| **DMA Hardware** | Fuser/Makcu/Blaze PCIe devices, kernel drivers, registry signatures |
-| **Cheat Traces** | RecentDocs entries, BAM activity, Prefetch files, AppCompat flags |
-| **File Patterns** | Executables with "loader", "injector", "hack" in names |
-| **Hardware Info** | GPU models, PCIe slot status, device enumeration |
+## License
 
-### Risk Scoring System
-- **CRITICAL (30+ points)**: Kernel drivers, direct DMA detection
-- **HIGH (15-29 points)**: Suspicious devices, registry entries
-- **MEDIUM (7-14 points)**: File traces, prefetch anomalies
-- **LOW (< 7 points)**: Minor indicators or false positives
-
----
-
-## 🛡️ Security & Privacy
-
-### For Users Running This Tool:
-1. Always verify the repository owner's identity before running
-2. Check commit history for recent changes
-3. Run in a virtual machine if testing on sensitive systems
-4. Review the generated report before sharing externally
-
-### For Administrators Deploying This Tool:
-1. **Obtain written consent** from each user being scanned
-2. Explain exactly what will be checked and why
-3. Store reports securely with access controls
-4. Never share raw registry dumps or file listings publicly
-5. Consider legal counsel for competitive gaming enforcement
-
----
-
-## 📊 Report Output
-
-The tool generates two files in a temporary folder:
-
-1. **`summary.txt`** - Human-readable console output saved to disk
-2. **`report.json`** - Structured JSON data for programmatic analysis
-
-Example summary structure:
-```
-================================================================================
-                    PC CHECK PRO v2.0 - DIAGNOSTIC SUMMARY
-================================================================================
-
-Timestamp: 2024-11-29 15:30:45
-Hostname: DESKTOP-USER01
-User: ANDREW
-
---------------------------------------------------------------------------------
-                              OVERALL ASSESSMENT
---------------------------------------------------------------------------------
-Risk Level: HIGH
-DMA Detected: True
-Cheat Traces: False
-
---------------------------------------------------------------------------------
-                            DMA HARDWARE DETECTION
---------------------------------------------------------------------------------
-Score:        23 points
-
-[CRITICAL] Kernel Driver: fuser
-[HIGH] PCIe Device: Fuser Blaze - Fuser Inc.
-```
-
----
-
-## 🐛 Troubleshooting
-
-### "Access Denied" Errors
-- Run PowerShell as Administrator (right-click → Run as administrator)
-- Some registry paths require elevated privileges
-
-### Execution Policy Blocked the Script
-```powershell
-# Temporary bypass for current session only
-Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass -Force
-.\PCCheckPro.ps1
-```
-
-### Invalid Token Error
-- Verify your token matches exactly what was assigned to you
-- Check if the token has expired (tokens expire after 1 year)
-- Contact an administrator for a new token
-
-### Email Not Sending
-- Configure SMTP credentials via environment variable: `PCCHECK_API_KEY`
-- Or use `-FromAddress` and `-ToAddress` parameters with standard SMTP
-
----
-
-## 📜 Version History
-
-See [CHANGELOG.md](./CHANGELOG.md) for detailed release notes.
-
----
-
-## 🤝 Contributing
-
-Contributions welcome! Please:
-1. Fork the repository
-2. Create a feature branch (`git checkout -b feature/amazing-feature`)
-3. Commit your changes (`git commit -m 'Add amazing feature'`)
-4. Push to the branch (`git push origin feature/amazing-feature`)
-5. Open a Pull Request
-
----
-
-## 📄 License
-
-This project is licensed under the MIT License - see the [LICENSE](./LICENSE) file for details.
-
----
-
-## ❓ Support & Questions
-
-For questions, bug reports, or feature requests:
-- **GitHub Issues**: https://github.com/YOUR_USERNAME/PCCheckPro/issues
-- **Discussions**: https://github.com/YOUR_USERNAME/PCCheckPro/discussions
+MIT. See [LICENSE](LICENSE).

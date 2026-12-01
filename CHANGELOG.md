@@ -1,24 +1,27 @@
 # Changelog
 
-All notable changes to this project will be documented in this file.
+## [3.0.0] - 2026-11-30
 
-The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
-and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
-
-## [Unreleased]
+Full rewrite. The 2.0 script did not parse on Windows PowerShell 5.1, and most of its checks could never match.
 
 ### Added
-- DMA kernel driver detection (fuser, makcu, blaze signatures)
-- Risk scoring system for objective assessment
-- JSON output format for programmatic analysis
+- Program-run history from BAM (all users, with last-run times), Prefetch, UserAssist, MuiCache, Compatibility Assistant and AppSwitched, merged into one timeline with on-disk and signer status.
+- Detection of programs that ran from user folders and were then deleted.
+- Kernel driver checks: drivers loaded from user folders, unsigned running drivers, known abusable drivers used by kdmapper-style loaders.
+- DMA hardware checks by vendor ID (Xilinx and other FPGA vendors, FT601 USB bridges) instead of device names.
+- Input-box checks (KMBox, Makcu, Arduino-style spoofers) by USB vendor ID, and fuser checks by monitor name.
+- Trace-tampering checks: BAM/SysMain disabled, Prefetch off or recently cleared, USN journal off, event logs cleared.
+- Boot security: test-signing, disabled integrity checks, kernel debugging, Secure Boot, Memory Integrity.
+- Defender: exclusions, HackTool detections, protection turned off, exclusions added.
+- `.tlscan` and FPGA firmware file detection.
+- Steam and Rainbow Six Siege accounts with profile links.
+- HTML report with a verdict, severity-ranked findings and evidence sections, plus JSON.
+- Offers to relaunch as administrator, including from the `irm | iex` one-liner.
 
-### Changed
-- Improved error handling with try/catch blocks
-- Better admin permission detection and warnings
+### Removed
+- Token access control (the token list never existed, and the script ran without a token anyway).
+- Email delivery. Reports stay on the PC.
 
 ## [2.0.0] - 2024-11-29
 
-### Added
-- Initial release of PC Check Pro v2.0
-- Enhanced cheat trace detection (BAM, RecentDocs, Prefetch)
-- Email report delivery capability
+- Initial release.
