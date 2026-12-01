@@ -73,6 +73,9 @@ const asArray = (x) => (Array.isArray(x) ? x : x ? [x] : []);
 export function table(rows, columns, empty = 'Nothing found.') {
   rows = asArray(rows);
   if (rows.length === 0) return `<p class="empty">${esc(empty)}</p>`;
+  // Flagged rows first (most severe first); otherwise keep the report's order.
+  const rank = (r) => ({ Critical: 0, High: 1, Medium: 2, Low: 3, Info: 4 })[r?.Flag] ?? 9;
+  rows = rows.map((r, i) => [r, i]).sort((a, b) => rank(a[0]) - rank(b[0]) || a[1] - b[1]).map(([r]) => r);
   const head = columns.map((c) => `<th>${esc(c)}</th>`).join('');
   const body = rows.map((r) => {
     const flag = SEVS.has(r?.Flag) ? ` class="row-${r.Flag}"` : '';

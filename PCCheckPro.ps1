@@ -1,5 +1,5 @@
 <#
-    PC Check Pro v3.3.0
+    PC Check Pro v3.3.1
     Read-only cheat, DMA and macro-box trace checker for Windows 10 and 11.
 
     Run it in PowerShell (it asks to elevate if needed):
@@ -18,7 +18,7 @@
 #>
 
 $script:PCC = @{
-    Version  = '3.3.0'
+    Version  = '3.3.1'
     Url      = 'https://raw.githubusercontent.com/ShermR6/PCCheckPro/main/PCCheckPro.ps1'
     SelfPath = $PSCommandPath
     UploadUrl = 'https://pccheck-reports.vercel.app/api/upload'
@@ -454,7 +454,7 @@ function Test-PCCExecHistory {
             })
         }
     }
-    $script:Data.Timeline = @($timeline | Sort-Object LastRun -Descending | Select-Object -First 500)
+    $script:Data.Timeline = @(Sort-PCCFlagged $timeline @{ E = 'LastRun'; Descending = $true } | Select-Object -First 500)
 }
 
 function Find-PCCFiles {
@@ -602,19 +602,19 @@ function Get-PCCBootSecurity {
                 'Windows keeps this on by default. Deleting it removes the record of file creation and deletion.'
         }
     }
-    if ($sec.TestSigning -eq 'ON') { Set-PCCKvFlag 'BootSecurity' 'TestSigning' 'High' 'Suspicious when ON: lets unsigned kernel cheats load.' }
-    if ($sec.NoIntegrityChecks -eq 'ON') { Set-PCCKvFlag 'BootSecurity' 'NoIntegrityChecks' 'High' 'Suspicious when ON: turns off driver signature checks.' }
-    if ($sec.KernelDebug -eq 'ON') { Set-PCCKvFlag 'BootSecurity' 'KernelDebug' 'Medium' 'Suspicious when ON: rare on a gaming PC, used to patch the kernel.' }
+    if ($sec.TestSigning -eq 'ON') { Set-PCCKvFlag 'BootSecurity' 'TestSigning' 'High' 'Suspicious when ON. When on, Windows loads drivers that are not signed, which is how many kernel cheats get in. Normal PCs have it off.' }
+    if ($sec.NoIntegrityChecks -eq 'ON') { Set-PCCKvFlag 'BootSecurity' 'NoIntegrityChecks' 'High' 'Suspicious when ON. When on, Windows skips driver signature checks, so unsigned cheat drivers can load. Normal PCs have it off.' }
+    if ($sec.KernelDebug -eq 'ON') { Set-PCCKvFlag 'BootSecurity' 'KernelDebug' 'Medium' 'Suspicious when ON. Kernel debugging lets someone patch Windows while it runs. Normal PCs have it off.' }
     if ($sec.SecureBoot -eq 'OFF') {
-        $why = 'Suspicious when OFF: boot-level (EFI) cheats need it off. FACEIT and Vanguard require it on.'
+        $why = 'Suspicious when OFF. When on, Secure Boot stops anything unsigned from loading before Windows, which blocks boot-level (EFI) cheats. FACEIT and Vanguard require it on.'
         Set-PCCKvFlag 'BootSecurity' 'SecureBoot' 'Medium' $why
         Add-PCCFinding 'Medium' 'Boot security' 'Secure Boot is off' 'Confirm-SecureBootUEFI = False' $why
     }
-    if ($sec.MemoryIntegrity -eq 'off') { Set-PCCKvFlag 'BootSecurity' 'MemoryIntegrity' 'Low' 'Mildly suspicious when OFF: it blocks most kernel cheats. Often turned off for FPS.' }
-    if ($sec.BamService -eq 'DISABLED') { Set-PCCKvFlag 'BootSecurity' 'BamService' 'High' 'Suspicious when DISABLED: hides which programs ran.' }
-    if ($sec.Prefetch -eq 'DISABLED') { Set-PCCKvFlag 'BootSecurity' 'Prefetch' 'Medium' 'Suspicious when DISABLED: hides which programs ran.' }
+    if ($sec.MemoryIntegrity -eq 'off') { Set-PCCKvFlag 'BootSecurity' 'MemoryIntegrity' 'Low' 'Mildly suspicious when OFF. When on, Memory Integrity stops most kernel cheats from loading, so cheaters turn it off. Many players also turn it off for FPS.' }
+    if ($sec.BamService -eq 'DISABLED') { Set-PCCKvFlag 'BootSecurity' 'BamService' 'High' 'Suspicious when DISABLED. When running, BAM records which programs ran; turning it off hides that.' }
+    if ($sec.Prefetch -eq 'DISABLED') { Set-PCCKvFlag 'BootSecurity' 'Prefetch' 'Medium' 'Suspicious when DISABLED. When on, Prefetch records which programs ran; turning it off hides that.' }
     if ($sec.SysMain -eq 'disabled') { Set-PCCKvFlag 'BootSecurity' 'SysMain' 'Low' 'Stops Prefetch from updating. Debloat tools do this too.' }
-    if ($sec.UsnJournal -eq 'NOT ACTIVE') { Set-PCCKvFlag 'BootSecurity' 'UsnJournal' 'Medium' 'Suspicious when off: it records file creation and deletion.' }
+    if ($sec.UsnJournal -eq 'NOT ACTIVE') { Set-PCCKvFlag 'BootSecurity' 'UsnJournal' 'Medium' 'Suspicious when OFF. When on, the journal records every file created and deleted; turning it off hides that.' }
     $script:Data.BootSecurity = $sec
 }
 
@@ -1071,7 +1071,7 @@ function Get-PCCInputAndAimTools {
             $models.Add($row)
         }
     }
-    $script:Data.ModelFiles = @($models | Sort-Object Modified -Descending)
+    $script:Data.ModelFiles = Sort-PCCFlagged $models @{ E = 'Modified'; Descending = $true }
 }
 
 # HWID spoofers change the IDs anti-cheats ban by: SMBIOS UUID, MAC address,
@@ -1329,24 +1329,24 @@ function Get-PCCDmaProtection {
                 'With the IOMMU off, any PCIe card can read all memory, which DMA cheats rely on. Many boards ship with it off.'
         }
     }
-    if ($iommu -eq 'OFF') { Set-PCCKvFlag 'DmaProtection' 'IOMMU' 'Medium' 'Suspicious when OFF: a DMA card can only read game memory freely with the IOMMU off. FACEIT and Vanguard require it ON.' }
-    if ($p.VirtualizationBasedSecurity -eq 'off') { Set-PCCKvFlag 'DmaProtection' 'VirtualizationBasedSecurity' 'Low' 'Mildly suspicious when OFF: part of the anti-cheat security baseline. Often off for FPS.' }
-    if ($p.MemoryIntegrity -eq 'off') { Set-PCCKvFlag 'DmaProtection' 'MemoryIntegrity' 'Low' 'Mildly suspicious when OFF: blocks most kernel cheats. Often off for FPS.' }
-    if ($p.SecureBoot -eq 'OFF') { Set-PCCKvFlag 'DmaProtection' 'SecureBoot' 'Medium' 'Suspicious when OFF: boot-level (EFI) cheats need it off. FACEIT and Vanguard require it ON.' }
+    if ($iommu -eq 'OFF') { Set-PCCKvFlag 'DmaProtection' 'IOMMU' 'Medium' 'Suspicious when OFF. When on, the IOMMU stops PCIe cards from reading memory they were not given, which blocks DMA cards. DMA setups need it off. FACEIT and Vanguard require it on.' }
+    if ($p.VirtualizationBasedSecurity -eq 'off') { Set-PCCKvFlag 'DmaProtection' 'VirtualizationBasedSecurity' 'Low' 'Mildly suspicious when OFF. When on, VBS walls off parts of Windows that kernel cheats tamper with. Many players also turn it off for FPS.' }
+    if ($p.MemoryIntegrity -eq 'off') { Set-PCCKvFlag 'DmaProtection' 'MemoryIntegrity' 'Low' 'Mildly suspicious when OFF. When on, Memory Integrity stops most kernel cheats from loading, so cheaters turn it off. Many players also turn it off for FPS.' }
+    if ($p.SecureBoot -eq 'OFF') { Set-PCCKvFlag 'DmaProtection' 'SecureBoot' 'Medium' 'Suspicious when OFF. When on, Secure Boot stops anything unsigned from loading before Windows, which blocks boot-level (EFI) cheats. FACEIT and Vanguard require it on.' }
     if ($ft -eq 1) {
         $why = 'Legacy / CSM boot rules out Secure Boot. Unusual on a modern PC.'
         Set-PCCKvFlag 'DmaProtection' 'BootMode' 'Medium' $why
         Add-PCCFinding 'Medium' 'Boot security' 'PC boots in legacy BIOS (CSM) mode' 'GetFirmwareType = BIOS' $why
     }
     if ($p.TPM -eq 'OFF / missing') {
-        $why = 'Suspicious when OFF: FACEIT and Vanguard require TPM 2.0, and HWID spoofers turn it off to dodge TPM-based bans.'
+        $why = 'Suspicious when OFF. FACEIT and Vanguard require TPM 2.0, and its built-in hardware ID is what HWID spoofers try to hide by turning it off.'
         Set-PCCKvFlag 'DmaProtection' 'TPM' 'Low' $why
         Add-PCCFinding 'Low' 'Boot security' 'TPM is off or missing' 'Get-Tpm' $why
     }
-    if ($policy -eq 2) { Set-PCCKvFlag 'DmaProtection' 'DmaDevicePolicy' 'Medium' 'Suspicious when ALLOW ALL: set on purpose to let DMA-capable devices run.' }
-    if ($blocklist -eq 0) { Set-PCCKvFlag 'DmaProtection' 'VulnerableDriverBlocklist' 'Medium' 'Suspicious when OFF: cheat driver loaders need it off.' }
-    if ($p.DEP -match '(?i)AlwaysOff') { Set-PCCKvFlag 'DmaProtection' 'DEP' 'Medium' 'Suspicious when AlwaysOff.' }
-    $p.ReadingGuide = 'IOMMU, Secure Boot, TPM, VBS and Memory Integrity are suspicious when OFF. CPU virtualization is neutral (on or off). Kernel DMA Protection off is normal on desktops.'
+    if ($policy -eq 2) { Set-PCCKvFlag 'DmaProtection' 'DmaDevicePolicy' 'Medium' 'Suspicious when ALLOW ALL. The default makes Windows block untrusted DMA devices; someone changed it on purpose to let them run.' }
+    if ($blocklist -eq 0) { Set-PCCKvFlag 'DmaProtection' 'VulnerableDriverBlocklist' 'Medium' 'Suspicious when OFF. When on, Windows refuses the known-vulnerable drivers that cheat loaders (kdmapper) abuse.' }
+    if ($p.DEP -match '(?i)AlwaysOff') { Set-PCCKvFlag 'DmaProtection' 'DEP' 'Medium' 'Suspicious when AlwaysOff. DEP stops code running from data memory; some old loaders need it off.' }
+    $p.ReadingGuide = 'IOMMU, Secure Boot, TPM, VBS and Memory Integrity protect against cheats when ON, so OFF is the suspicious state. CPU virtualization is neutral either way. Kernel DMA Protection off is normal on desktops.'
     $script:Data.DmaProtection = $p
 }
 
@@ -1548,7 +1548,7 @@ function Get-PCCDownloads {
             Add-PCCFinding $hit.Severity 'Downloads' "Downloaded or opened file matches '$($hit.Match)'" "$($r.File)$from" "$($hit.Label). Seen in: $($r.Origin).$state" $r.When
         }
     }
-    $script:Data.Downloads = @($rows | Sort-Object @{ E = { if ($_.When) { $_.When } else { [datetime]::MinValue } } } -Descending | Select-Object -First 1500)
+    $script:Data.Downloads = @(Sort-PCCFlagged $rows @{ E = { if ($_.When) { $_.When } else { [datetime]::MinValue } }; Descending = $true } | Select-Object -First 1500)
 
     # Other registry history: Run box, Explorer address bar, and which program
     # last used an Open/Save dialog in which folder.
@@ -1574,7 +1574,7 @@ function Get-PCCDownloads {
             Add-PCCFinding $hit.Severity 'Registry history' "$($h.Source) entry matches '$($hit.Match)'" "$($h.Entry) $($h.Detail)".Trim() $hit.Label
         }
     }
-    $script:Data.RegistryHistory = $hist.ToArray()
+    $script:Data.RegistryHistory = Sort-PCCFlagged $hist 'Source'
 }
 
 # ---------------------------------------------------------------------------
