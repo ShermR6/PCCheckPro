@@ -39,6 +39,11 @@ A typical run takes 15 to 60 seconds.
 | DMA protection (BIOS) | IOMMU (Intel VT-d / AMD-Vi, read from the BIOS's ACPI tables), Kernel DMA Protection, VBS, Memory Integrity, Secure Boot, CPU virtualization, TPM, vulnerable-driver blocklist, DMA device policy | Cross-checked against DMA traces: IOMMU off plus DMA traces is High, every protection off is Medium, IOMMU off alone is Low |
 | Downloads | Chrome, Edge, Brave, Vivaldi, Opera and Firefox download history (including rows left behind after history was cleared), the "downloaded from the internet" mark on files still on disk, and the registry's Open/Save dialog history | Cheat-named runnable files (exe, dll, scripts, archives, firmware), with the site they came from and whether they've since been deleted |
 | Registry history | Run box (Win+R), Explorer address bar, which program last used an Open/Save dialog in which folder | Cheat-named entries |
+| Disguised DMA cards | Every PCIe device's class, link and child devices | A "network card" with no working network adapter, an NVMe controller with no drive, a device Windows cannot run, blank subsystem IDs |
+| KMBox / Makcu | USB IDs and which devices share one physical box | MAKCU's CH343 control port, and any serial control chip that is the same physical device as a mouse |
+| Fusers | Monitor name, maker, serial, connection | Fuser names, displays with no model name, two displays with the same identity (copied EDID) |
+| AI aimbots / colorbots | Interception driver, Python environments, model files, hosts file | Screen capture + object detection + input libraries together, KMBox / MAKCU libraries, game-related YOLO models, hosts entries blocking anti-cheat |
+| HWID spoofers | SMBIOS UUID, MAC overrides, board and disk serials, MachineGuid | Blank UUID, overridden MAC, SMBIOS editors and MAC changers in run history |
 | Boot security | bcdedit, Secure Boot, Memory Integrity | Test-signing, disabled integrity checks, kernel debugging |
 | Trace tampering | BAM and SysMain services, Prefetch setting and history, USN journal, event logs | Disabled tracing, cleared Prefetch, cleared event logs |
 | Defender | Status, exclusions, detections, settings changes | Exclusions for cheat folders or whole drives, HackTool detections, protection turned off |
@@ -52,6 +57,10 @@ Each finding has a severity:
 - **High:** a cheat-named program that ran or exists, test-signing, a cleared event log, a broad Defender exclusion.
 - **Medium:** worth a question, such as a loader/macro tool, an unsigned driver, Defender turned off, or a cleared Prefetch.
 - **Low:** usually innocent, such as debuggers, common abusable drivers (MSI Afterburner, RGB tools), or a deleted program from Downloads.
+
+Inside each section, flagged rows and settings are highlighted with a reason, sorted to the top, and the section opens on its own.
+
+BIOS settings, read the right way round: **IOMMU (VT-d / AMD-Vi), Secure Boot, TPM, VBS and Memory Integrity are suspicious when OFF.** A DMA card can only read game memory freely with the IOMMU off, and FACEIT and Vanguard require these on. Test-signing and kernel debugging are suspicious when ON. CPU virtualization (VT-x / SVM) is neutral. Kernel DMA Protection being off is normal on desktops.
 
 The verdict is the highest severity found: **FLAGGED** (critical), **SUSPICIOUS** (high), **REVIEW** (medium) or **CLEAN**.
 

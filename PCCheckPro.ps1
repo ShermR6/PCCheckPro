@@ -1,5 +1,5 @@
 <#
-    PC Check Pro v3.2.0
+    PC Check Pro v3.3.0
     Read-only cheat, DMA and macro-box trace checker for Windows 10 and 11.
 
     Run it in PowerShell (it asks to elevate if needed):
@@ -18,7 +18,7 @@
 #>
 
 $script:PCC = @{
-    Version  = '3.2.0'
+    Version  = '3.3.0'
     Url      = 'https://raw.githubusercontent.com/ShermR6/PCCheckPro/main/PCCheckPro.ps1'
     SelfPath = $PSCommandPath
     UploadUrl = 'https://pccheck-reports.vercel.app/api/upload'
@@ -35,14 +35,22 @@ $script:AllowRx = '(?i)easy.?anti.?cheat|eaanticheat|anti.?cheat|battleye|beserv
 # First matching rule wins, so the dual-use tools rule sits above the generic
 # "hack" rule (Process Hacker is not a cheat).
 $script:Rules = @(
-    @{ Sev = 'Critical'; Label = 'DMA / input-box cheat software'
-       Rx  = '(?i)pcileech|memprocfs|leechcore|kmbox|makcu|tlscan|telescan|(?<![a-z])fuser(?![a-z])' }
+    @{ Sev = 'Critical'; Label = 'DMA / fuser / input-box cheat hardware or software'
+       Rx  = '(?i)pcileech|memprocfs|leechcore|kmbox|makcu|tlscan|telescan|(?<![a-z])fuser(?![a-z])|dichen|captain.?dma|leet.?dma|raptor.?dma|enigma.?x1|(?<![a-z])zdma' }
+    @{ Sev = 'High'; Label = 'HWID spoofer / lag switch tool'
+       Rx  = '(?i)amidewin|amideefi|dmiedit|(?<![a-z])clumsy(?![a-z])|serial.?changer|hwid|spoofer|(?<![a-z])spoof' }
     @{ Sev = 'Low'; Label = 'dual-use debugging / process tool'
        Rx  = '(?i)process.?hacker|system.?informer|x64dbg|x32dbg|ollydbg|(?<![a-z])ida(64)?\.exe|ghidra|reclass|dnspy|ilspy|ksdumper|scylla|httpdebugger|extremedumper' }
+    @{ Sev = 'Medium'; Label = 'DMA firmware / monitor-identity (EDID) cloning tool'
+       Rx  = '(?i)moninfo|monitor.?asset.?manager|edid.?(manager|writer|tool|inject)|vivado|openocd|(?<![a-z])ch347' }
+    @{ Sev = 'Medium'; Label = 'trace cleaner / identity changer'
+       Rx  = '(?i)usboblivion|privazer|bleachbit|volumeid|technitium|(?<![a-z])tmac(?![a-z])|mac.?address.?changer' }
+    @{ Sev = 'Medium'; Label = 'packet manipulation driver (used by lag switches such as Clumsy)'
+       Rx  = '(?i)windivert' }
     @{ Sev = 'High'; Label = 'cheat / hack tool name'
-       Rx  = '(?i)aimbot|triggerbot|wallhack|silent.?aim|no.?recoil|anti.?recoil|cheat|(?<![a-z])hacks?(?![a-z])|(?<![a-z])hax(?![a-z])|injector|(?<![a-z])inject(?![a-z])|spoofer|(?<![a-z])spoof|hwid|kdmapper|(?<![a-z])kdu\.exe|drvmap|manual.?map|(?<![a-z])esp(?![a-z])|unknowncheats|bypass|unlocker|(?<![a-z])dma(?![a-z])' }
-    @{ Sev = 'Medium'; Label = 'loader / trainer / macro name'
-       Rx  = '(?i)(?<![a-z])loader(?![a-z])|trainer|wemod|macro(?!ss)|autohotkey|\.ahk$' }
+       Rx  = '(?i)aimbot|triggerbot|wallhack|silent.?aim|no.?recoil|anti.?recoil|colorbot|cheat|(?<![a-z])hacks?(?![a-z])|(?<![a-z])hax(?![a-z])|injector|(?<![a-z])inject(?![a-z])|kdmapper|(?<![a-z])kdu\.exe|drvmap|manual.?map|(?<![a-z])esp(?![a-z])|unknowncheats|bypass|unlocker|(?<![a-z])dma(?![a-z])' }
+    @{ Sev = 'Medium'; Label = 'loader / trainer / macro / controller-mod name'
+       Rx  = '(?i)(?<![a-z])loader(?![a-z])|trainer|wemod|macro(?!ss)|autohotkey|\.ahk$|cronus|zen.?studio|rewasd' }
 )
 
 # Signed-but-vulnerable kernel drivers that cheat driver mappers load. Most also
@@ -509,27 +517,6 @@ function Find-PCCFiles {
     })
 }
 
-function Get-PCCRecycleBin {
-    $items = New-Object System.Collections.Generic.List[object]
-    $shell = New-Object -ComObject Shell.Application
-    $bin = $shell.Namespace(0xA)
-    foreach ($i in $bin.Items()) {
-        $from = ''; $deleted = $null
-        try { $from = [string]$i.ExtendedProperty('System.Recycle.DeletedFrom') } catch { }
-        try { $deleted = [datetime]$i.ExtendedProperty('System.Recycle.DateDeleted') } catch { }
-        $full = if ($from) { Join-Path $from $i.Name } else { $i.Name }
-        $items.Add([pscustomobject]@{ Deleted = $deleted; Name = $i.Name; From = $from })
-        $hit = Get-PCCKeywordHit (Get-PCCMatchText $full)
-        if ($hit) {
-            Add-PCCFinding $hit.Severity 'Recycle Bin' "Deleted file matches '$($hit.Match)'" $full $hit.Label $deleted
-        } elseif ($i.Name -match '(?i)\.tlscan$') {
-            Add-PCCFinding 'Critical' 'Recycle Bin' 'Deleted TeleScan (.tlscan) file' $full 'Used to build DMA cheat card firmware.' $deleted
-        }
-    }
-    [void][Runtime.InteropServices.Marshal]::ReleaseComObject($shell)
-    $script:Data.RecycleBin = @($items | Sort-Object Deleted -Descending)
-}
-
 function Get-PCCProcesses {
     foreach ($p in Get-Process -ErrorAction SilentlyContinue) {
         $path = $null; $desc = ''
@@ -561,41 +548,6 @@ function Get-PCCInstalledSoftware {
             }
         }
     }
-}
-
-function Get-PCCDrivers {
-    $rows = New-Object System.Collections.Generic.List[object]
-    foreach ($d in Get-CimInstance Win32_SystemDriver) {
-        $path = [string]$d.PathName
-        $path = $path.Trim('"') -replace '^\\\?\?\\', ''
-        $path = $path -replace '(?i)^\\SystemRoot\\', ($env:SystemRoot + '\')
-        if ($path -match '(?i)^system32\\') { $path = Join-Path $env:SystemRoot $path }
-        $file = [IO.Path]::GetFileName($path).ToLowerInvariant()
-        $running = $d.State -eq 'Running'
-
-        $hit = Get-PCCKeywordHit ("$($d.Name) $($d.DisplayName) " + (Get-PCCMatchText $path))
-        if ($hit) {
-            Add-PCCFinding $hit.Severity 'Drivers' "Kernel driver name matches '$($hit.Match)'" "$($d.Name) -> $path" "$($hit.Label). State: $($d.State)."
-        }
-        if (Test-PCCUserPath $path) {
-            $sev = if ($running) { 'High' } else { 'Medium' }
-            Add-PCCFinding $sev 'Drivers' 'Kernel driver registered from a user folder' "$($d.Name) -> $path" `
-                "Real drivers load from Windows\System32\drivers. State: $($d.State)."
-        }
-        if ($script:VulnDrivers.ContainsKey($file) -and ($running -or (Test-PCCUserPath $path))) {
-            $vd = $script:VulnDrivers[$file]
-            Add-PCCFinding $vd[0] 'Drivers' "Known abusable driver loaded: $file" "$($d.Name) -> $path" $vd[1]
-        }
-        if (-not $running) { continue }
-        $sig = Get-PCCSigner $path
-        if ($sig.Status -ne 'Valid' -and $sig.Status -ne 'Unreadable' -and (Test-Path -LiteralPath $path)) {
-            Add-PCCFinding 'Medium' 'Drivers' 'Running kernel driver is not validly signed' "$($d.Name) -> $path" "Signature status: $($sig.Status)."
-        }
-        if ($sig.Signer -notmatch '^Microsoft') {
-            $rows.Add([pscustomobject]@{ Name = $d.Name; DisplayName = $d.DisplayName; Path = $path; Signer = $sig.Signer; Signature = $sig.Status })
-        }
-    }
-    $script:Data.Drivers = @($rows | Sort-Object Signer, Name)
 }
 
 function Get-PCCBootSecurity {
@@ -650,6 +602,19 @@ function Get-PCCBootSecurity {
                 'Windows keeps this on by default. Deleting it removes the record of file creation and deletion.'
         }
     }
+    if ($sec.TestSigning -eq 'ON') { Set-PCCKvFlag 'BootSecurity' 'TestSigning' 'High' 'Suspicious when ON: lets unsigned kernel cheats load.' }
+    if ($sec.NoIntegrityChecks -eq 'ON') { Set-PCCKvFlag 'BootSecurity' 'NoIntegrityChecks' 'High' 'Suspicious when ON: turns off driver signature checks.' }
+    if ($sec.KernelDebug -eq 'ON') { Set-PCCKvFlag 'BootSecurity' 'KernelDebug' 'Medium' 'Suspicious when ON: rare on a gaming PC, used to patch the kernel.' }
+    if ($sec.SecureBoot -eq 'OFF') {
+        $why = 'Suspicious when OFF: boot-level (EFI) cheats need it off. FACEIT and Vanguard require it on.'
+        Set-PCCKvFlag 'BootSecurity' 'SecureBoot' 'Medium' $why
+        Add-PCCFinding 'Medium' 'Boot security' 'Secure Boot is off' 'Confirm-SecureBootUEFI = False' $why
+    }
+    if ($sec.MemoryIntegrity -eq 'off') { Set-PCCKvFlag 'BootSecurity' 'MemoryIntegrity' 'Low' 'Mildly suspicious when OFF: it blocks most kernel cheats. Often turned off for FPS.' }
+    if ($sec.BamService -eq 'DISABLED') { Set-PCCKvFlag 'BootSecurity' 'BamService' 'High' 'Suspicious when DISABLED: hides which programs ran.' }
+    if ($sec.Prefetch -eq 'DISABLED') { Set-PCCKvFlag 'BootSecurity' 'Prefetch' 'Medium' 'Suspicious when DISABLED: hides which programs ran.' }
+    if ($sec.SysMain -eq 'disabled') { Set-PCCKvFlag 'BootSecurity' 'SysMain' 'Low' 'Stops Prefetch from updating. Debloat tools do this too.' }
+    if ($sec.UsnJournal -eq 'NOT ACTIVE') { Set-PCCKvFlag 'BootSecurity' 'UsnJournal' 'Medium' 'Suspicious when off: it records file creation and deletion.' }
     $script:Data.BootSecurity = $sec
 }
 
@@ -732,77 +697,413 @@ function Get-PCCEventLogTampering {
     }
 }
 
+function Set-PCCRowFlag {
+    param($Row, [string]$Severity, [string]$Reason)
+    if (-not $Row.Flag -or $script:SevRank[$Severity] -lt $script:SevRank[$Row.Flag]) { $Row.Flag = $Severity }
+    if ($Reason -and $Row.Reason -notlike "*$Reason*") { $Row.Reason = (@($Row.Reason, $Reason) | Where-Object { $_ }) -join ' ' }
+}
+
+function Set-PCCKvFlag {
+    param([string]$Section, [string]$Key, [string]$Severity, [string]$Why)
+    if (-not $script:Data.KvFlags) { $script:Data.KvFlags = @{} }
+    if (-not $script:Data.KvFlags[$Section]) { $script:Data.KvFlags[$Section] = @{} }
+    $script:Data.KvFlags[$Section][$Key] = [pscustomobject]@{ Severity = $Severity; Why = $Why }
+}
+
+function Sort-PCCFlagged {
+    param($Rows, $By = 'Name')
+    return @($Rows | Sort-Object @{ E = { if ($_.Flag) { $script:SevRank[$_.Flag] } else { 9 } } }, $By)
+}
+
 function Get-PCCHardware {
     $pnp = @(Get-CimInstance Win32_PnPEntity)
+    $classNames = @{
+        '01' = 'storage'; '02' = 'network'; '03' = 'display'; '04' = 'multimedia'; '05' = 'memory'; '06' = 'bridge'
+        '07' = 'communication'; '08' = 'system'; '0C' = 'serial bus'; '0D' = 'wireless'; '11' = 'signal processing'
+        '12' = 'accelerator'; '10' = 'encryption'; 'FF' = 'unassigned'
+    }
+
+    # ---- PCIe ----
+    $pciDevs = @($pnp | Where-Object { $_.PNPDeviceID -like 'PCI\*' })
+    $props = @{}
+    if ($pciDevs.Count) {
+        $ids = @($pciDevs | ForEach-Object { $_.PNPDeviceID })
+        foreach ($p in Get-PnpDeviceProperty -InstanceId $ids -KeyName 'DEVPKEY_Device_Children', 'DEVPKEY_PciDevice_CurrentLinkSpeed', 'DEVPKEY_PciDevice_CurrentLinkWidth' -ErrorAction SilentlyContinue) {
+            $props["$($p.InstanceId.ToUpperInvariant())|$($p.KeyName)"] = $p.Data
+        }
+    }
+    $netIds = @{}
+    foreach ($a in @(Get-NetAdapter -IncludeHidden -ErrorAction SilentlyContinue)) {
+        if ($a.PnPDeviceID) { $netIds[$a.PnPDeviceID.ToUpperInvariant()] = $true }
+    }
 
     $pci = New-Object System.Collections.Generic.List[object]
-    foreach ($d in $pnp | Where-Object { $_.PNPDeviceID -like 'PCI\*' }) {
-        $ven = ''; $dev = ''
-        if ($d.PNPDeviceID -match 'VEN_([0-9A-F]{4})') { $ven = $Matches[1] }
-        if ($d.PNPDeviceID -match 'DEV_([0-9A-F]{4})') { $dev = $Matches[1] }
+    foreach ($d in $pciDevs) {
+        $id = [string]$d.PNPDeviceID
+        $uid = $id.ToUpperInvariant()
+        $ven = ''; $sub = ''; $cc = ''
+        if ($id -match 'VEN_([0-9A-F]{4})') { $ven = $Matches[1] }
+        if ($id -match 'SUBSYS_([0-9A-F]{8})') { $sub = $Matches[1] }
+        foreach ($c in @($d.CompatibleID)) { if ($c -match '^PCI\\CC_([0-9A-F]{6})$') { $cc = $Matches[1]; break } }
+        $base = if ($cc) { $cc.Substring(0, 2) } else { '' }
+        $speed = $props["$uid|DEVPKEY_PciDevice_CurrentLinkSpeed"]
+        $width = $props["$uid|DEVPKEY_PciDevice_CurrentLinkWidth"]
+        $link = if ($speed -and $width) { "Gen$speed x$width" } else { '' }
+        $children = @($props["$uid|DEVPKEY_Device_Children"] | Where-Object { $_ })
         $problem = [int]$d.ConfigManagerErrorCode
-        $pci.Add([pscustomobject]@{ Name = $d.Name; Vendor = $ven; Device = $dev; Driver = $d.Service; Problem = $problem; ID = $d.PNPDeviceID })
+        $className = if ($classNames.ContainsKey($base)) { "$($classNames[$base]) ($cc)" } else { $cc }
+        $row = [pscustomobject]@{ Name = $d.Name; Class = $className; Link = $link; Driver = $d.Service; Flag = ''; Reason = ''; ID = $id }
+        $ev = "$($d.Name) [$id]"
 
         if ($ven -eq '10EE') {
-            Add-PCCFinding 'Critical' 'Hardware' 'Xilinx FPGA on the PCIe bus' "$($d.Name) [$($d.PNPDeviceID)]" `
+            Set-PCCRowFlag $row 'Critical' 'Xilinx FPGA, the chip nearly every DMA cheat card is built on.'
+            Add-PCCFinding 'Critical' 'Hardware' 'Xilinx FPGA on the PCIe bus' $ev `
                 'Nearly every DMA cheat card is a Xilinx Artix-7 FPGA board. Legit Xilinx cards in a gaming PC are very rare.'
-        } elseif ($ven -eq '1172' -or $ven -eq '1204' -or $ven -eq '1D0F') {
-            Add-PCCFinding 'High' 'Hardware' 'FPGA vendor device on the PCIe bus' "$($d.Name) [$($d.PNPDeviceID)]" `
-                'FPGA boards can be used as DMA cheat cards.'
+        } elseif ($ven -in '1172', '1204', '1D0F') {
+            Set-PCCRowFlag $row 'High' 'FPGA vendor device. FPGA boards can be used as DMA cards.'
+            Add-PCCFinding 'High' 'Hardware' 'FPGA vendor device on the PCIe bus' $ev 'FPGA boards can be used as DMA cheat cards.'
         }
         $hit = Get-PCCKeywordHit $d.Name
         if ($hit) {
-            Add-PCCFinding 'Critical' 'Hardware' "PCIe device name matches '$($hit.Match)'" "$($d.Name) [$($d.PNPDeviceID)]" $hit.Label
+            Set-PCCRowFlag $row 'Critical' $hit.Label
+            Add-PCCFinding 'Critical' 'Hardware' "PCIe device name matches '$($hit.Match)'" $ev $hit.Label
         }
         if ($problem -ne 0) {
-            Add-PCCFinding 'Low' 'Hardware' 'PCIe device with no working driver' "$($d.Name) [$($d.PNPDeviceID)] code $problem" `
-                'DMA cards with spoofed IDs often show up as a device Windows cannot drive. Missing chipset drivers cause this too.'
-        }
-    }
-    $script:Data.Pci = @($pci | Sort-Object Name)
-
-    $usb = New-Object System.Collections.Generic.List[object]
-    foreach ($d in $pnp | Where-Object { $_.PNPDeviceID -match '^(USB|HID)\\VID_' }) {
-        $vid = ''; $pidv = ''
-        if ($d.PNPDeviceID -match 'VID_([0-9A-F]{4})') { $vid = $Matches[1] }
-        if ($d.PNPDeviceID -match 'PID_([0-9A-F]{4})') { $pidv = $Matches[1] }
-        $note = ''
-        $hit = Get-PCCKeywordHit $d.Name
-        if ($hit) {
-            Add-PCCFinding 'Critical' 'Hardware' "USB device name matches '$($hit.Match)'" "$($d.Name) [$($d.PNPDeviceID)]" $hit.Label
-            $note = $hit.Label
-        } elseif ($vid -eq '0403' -and $pidv -eq '601F') {
-            Add-PCCFinding 'High' 'Hardware' 'FTDI FT601 USB 3.0 bridge connected' "$($d.Name) [$($d.PNPDeviceID)]" `
-                'The FT601 is the USB data link on most DMA cheat cards.'
-            $note = 'DMA card data link'
-        } elseif ($script:InputBoxVids.ContainsKey($vid) -and $d.PNPDeviceID -like 'USB\*') {
-            $note = $script:InputBoxVids[$vid]
-            Add-PCCFinding 'Medium' 'Hardware' 'Microcontroller / USB-serial device connected' "$($d.Name) [$($d.PNPDeviceID)]" `
-                "$note. These chips are what KMBox, Makcu and Arduino mouse spoofers are built from. Also used by hobby boards and some peripherals."
-        }
-        if ($d.PNPDeviceID -like 'USB\*' -or $note) {
-            $usb.Add([pscustomobject]@{ Name = $d.Name; VID = $vid; PID = $pidv; Note = $note; ID = $d.PNPDeviceID })
-        }
-    }
-    $script:Data.Usb = @($usb | Sort-Object Name -Unique)
-
-    $mice = @($pnp | Where-Object { $_.PNPClass -eq 'Mouse' -and $_.Status -eq 'OK' })
-    $script:Data.MouseCount = $mice.Count
-
-    $mons = New-Object System.Collections.Generic.List[object]
-    try {
-        foreach ($m in Get-CimInstance -Namespace root\wmi -ClassName WmiMonitorID -ErrorAction Stop) {
-            $name = -join ($m.UserFriendlyName | Where-Object { $_ -ne 0 } | ForEach-Object { [char]$_ })
-            $mfr = -join ($m.ManufacturerName | Where-Object { $_ -ne 0 } | ForEach-Object { [char]$_ })
-            $mons.Add([pscustomobject]@{ Name = $name; Maker = $mfr; ID = $m.InstanceName })
-            $hit = Get-PCCKeywordHit "$name $mfr"
-            if ($hit) {
-                Add-PCCFinding 'Critical' 'Hardware' "Display device matches '$($hit.Match)'" "$name ($mfr)" `
-                    'A fuser sits between the PC and the monitor to overlay ESP from a second PC.'
+            Set-PCCRowFlag $row 'Low' "Windows cannot run this device (code $problem)."
+            Add-PCCFinding 'Low' 'Hardware' 'PCIe device with no working driver' "$ev code $problem" `
+                'DMA cards with borrowed IDs often show up as a device Windows cannot drive. Missing chipset drivers cause this too.'
+        } else {
+            # A device that claims a job but does not do it is the usual sign of a
+            # DMA card wearing another device's identity.
+            if ($base -eq '02' -and -not $netIds.ContainsKey($uid)) {
+                Set-PCCRowFlag $row 'Medium' 'Claims to be a network controller, but Windows has no working network adapter for it.'
+                Add-PCCFinding 'Medium' 'Hardware' 'Network controller that is not a working network adapter' $ev `
+                    'DMA cards are most often disguised as a network card. A real one shows up as a network adapter; this one does not.'
+            }
+            if ($cc -eq '010802' -and $children.Count -eq 0) {
+                Set-PCCRowFlag $row 'Medium' 'NVMe controller with no drive behind it.'
+                Add-PCCFinding 'Medium' 'Hardware' 'NVMe controller with no drive' $ev 'A real NVMe controller always has a drive. DMA cards are sometimes disguised as one.'
             }
         }
+        if ($sub -eq '00000000' -and $base -in '01', '02', '04', '0D', 'FF') {
+            Set-PCCRowFlag $row 'Low' 'Blank subsystem ID, unusual for a real add-in card.'
+        }
+        $pci.Add($row)
+    }
+    $script:Data.Pci = Sort-PCCFlagged $pci
+
+    # ---- USB ----
+    $usbDevs = @($pnp | Where-Object { $_.PNPDeviceID -match '^USB\\VID_' })
+    $mouseIds = @($pnp | Where-Object { $_.PNPClass -eq 'Mouse' -and $_.Status -eq 'OK' } | ForEach-Object { $_.PNPDeviceID })
+    $containers = @{}
+    $allIds = @(@($usbDevs | ForEach-Object { $_.PNPDeviceID }) + $mouseIds)
+    if ($allIds.Count) {
+        foreach ($p in Get-PnpDeviceProperty -InstanceId $allIds -KeyName 'DEVPKEY_Device_ContainerId' -ErrorAction SilentlyContinue) {
+            $containers[$p.InstanceId.ToUpperInvariant()] = [string]$p.Data
+        }
+    }
+    $machine = '{00000000-0000-0000-ffff-ffffffffffff}'
+    $mouseContainers = @{}
+    foreach ($m in $mouseIds) {
+        $c = $containers[$m.ToUpperInvariant()]
+        if ($c -and $c -ne $machine) { $mouseContainers[$c] = $m }
+    }
+
+    $usb = New-Object System.Collections.Generic.List[object]
+    foreach ($d in $usbDevs) {
+        $id = [string]$d.PNPDeviceID
+        $vid = ''; $pidv = ''
+        if ($id -match 'VID_([0-9A-F]{4})') { $vid = $Matches[1] }
+        if ($id -match 'PID_([0-9A-F]{4})') { $pidv = $Matches[1] }
+        $row = [pscustomobject]@{ Name = $d.Name; VID = $vid; PID = $pidv; Flag = ''; Reason = ''; ID = $id }
+        $ev = "$($d.Name) [$id]"
+        $boxChip = $false
+        $hit = Get-PCCKeywordHit $d.Name
+        if ($hit) {
+            Set-PCCRowFlag $row 'Critical' $hit.Label
+            Add-PCCFinding 'Critical' 'Hardware' "USB device name matches '$($hit.Match)'" $ev $hit.Label
+        }
+        if ($vid -eq '0403' -and $pidv -eq '601F') {
+            Set-PCCRowFlag $row 'High' 'FTDI FT601, the USB 3.0 data link on most DMA cards.'
+            Add-PCCFinding 'High' 'Hardware' 'FTDI FT601 USB 3.0 bridge connected' $ev 'The FT601 is the USB data link on most DMA cheat cards.'
+        } elseif ($vid -eq '1A86' -and $pidv -eq '55D3') {
+            $boxChip = $true
+            Set-PCCRowFlag $row 'Medium' 'Same ID as the MAKCU control port (WCH CH343 serial chip, 1A86:55D3).'
+            Add-PCCFinding 'Medium' 'Hardware' 'USB device with the same ID as a MAKCU control port' $ev `
+                'MAKCU boxes show up as "USB-Enhanced-SERIAL CH343" with this ID. The same chip is used in some hobby boards.'
+        } elseif ($script:InputBoxVids.ContainsKey($vid)) {
+            $boxChip = $true
+            Set-PCCRowFlag $row 'Low' "$($script:InputBoxVids[$vid])."
+            Add-PCCFinding 'Low' 'Hardware' 'Microcontroller / USB-serial device connected' $ev `
+                "$($script:InputBoxVids[$vid]). These chips are what KMBox, Makcu and Arduino mouse spoofers are built from. Also used by hobby boards."
+        }
+        $cont = $containers[$id.ToUpperInvariant()]
+        if ($boxChip -and $cont -and $mouseContainers.ContainsKey($cont)) {
+            Set-PCCRowFlag $row 'High' 'Same physical device as a mouse.'
+            Add-PCCFinding 'High' 'Hardware' 'A mouse and a serial control port are the same physical device' "$ev + $($mouseContainers[$cont])" `
+                'That is how KMBox / Makcu-style boxes work: the box pretends to be your mouse and takes aim commands over the serial port.'
+        }
+        $usb.Add($row)
+    }
+    $script:Data.Usb = Sort-PCCFlagged @($usb | Sort-Object ID -Unique)
+    $script:Data.MouseCount = $mouseIds.Count
+
+    # ---- Monitors ----
+    $techNames = @{ 0 = 'VGA'; 4 = 'DVI'; 5 = 'HDMI'; 10 = 'DisplayPort'; 11 = 'DisplayPort (internal)' }
+    $conn = @{}
+    try {
+        foreach ($c in Get-CimInstance -Namespace root\wmi -ClassName WmiMonitorConnectionParams -ErrorAction Stop) {
+            $t = [long]$c.VideoOutputTechnology
+            $conn[$c.InstanceName] = if ($t -ge 2147483648) { 'internal' } elseif ($techNames.ContainsKey([int]$t)) { $techNames[[int]$t] } else { "type $t" }
+        }
     } catch { }
-    $script:Data.Monitors = $mons.ToArray()
+    $mons = New-Object System.Collections.Generic.List[object]
+    $seen = @{}
+    try {
+        foreach ($m in Get-CimInstance -Namespace root\wmi -ClassName WmiMonitorID -ErrorAction Stop) {
+            if ($m.Active -eq $false) { continue }
+            $name = -join ($m.UserFriendlyName | Where-Object { $_ -ne 0 } | ForEach-Object { [char]$_ })
+            $mfr = -join ($m.ManufacturerName | Where-Object { $_ -ne 0 } | ForEach-Object { [char]$_ })
+            $serial = -join ($m.SerialNumberID | Where-Object { $_ -ne 0 } | ForEach-Object { [char]$_ })
+            $row = [pscustomobject]@{ Name = $name; Maker = $mfr; Serial = $serial; Connection = $conn[$m.InstanceName]; Flag = ''; Reason = ''; ID = $m.InstanceName }
+            $hit = Get-PCCKeywordHit "$name $mfr"
+            if ($hit) {
+                Set-PCCRowFlag $row 'Critical' 'Display reports a fuser name.'
+                Add-PCCFinding 'Critical' 'Hardware' "Display device matches '$($hit.Match)'" "$name ($mfr)" `
+                    'A fuser sits between the PC and the monitor to overlay ESP drawn by a second PC.'
+            }
+            if (-not $name.Trim()) {
+                Set-PCCRowFlag $row 'Low' 'No model name. Real monitors report one; a fuser without a copied monitor identity often does not.'
+                Add-PCCFinding 'Low' 'Hardware' 'Display with no model name' "$mfr [$($m.InstanceName)]" `
+                    'Fusers that have not been given the real monitor''s identity (EDID) show up blank or generic.'
+            }
+            $key = "$mfr|$name|$serial"
+            if ($seen.ContainsKey($key)) {
+                Set-PCCRowFlag $row 'Low' 'Same identity as another active display (copied EDID).'
+                Set-PCCRowFlag $seen[$key] 'Low' 'Same identity as another active display (copied EDID).'
+                Add-PCCFinding 'Low' 'Hardware' 'Two active displays report the same identity' "$name ($mfr) serial $serial" `
+                    'Fuser setups copy the monitor''s identity (EDID) onto the fuser. Two identical monitors bought together can also look like this if they report no serial.'
+            } else { $seen[$key] = $row }
+            $mons.Add($row)
+        }
+    } catch { }
+    $script:Data.Monitors = Sort-PCCFlagged $mons
+}
+
+function Get-PCCDrivers {
+    $rows = New-Object System.Collections.Generic.List[object]
+    foreach ($d in Get-CimInstance Win32_SystemDriver) {
+        $path = [string]$d.PathName
+        $path = $path.Trim('"') -replace '^\\\?\?\\', ''
+        $path = $path -replace '(?i)^\\SystemRoot\\', ($env:SystemRoot + '\')
+        if ($path -match '(?i)^system32\\') { $path = Join-Path $env:SystemRoot $path }
+        $file = [IO.Path]::GetFileName($path).ToLowerInvariant()
+        $running = $d.State -eq 'Running'
+        $row = [pscustomobject]@{ Name = $d.Name; DisplayName = $d.DisplayName; State = $d.State; Signer = ''; Signature = ''; Flag = ''; Reason = ''; Path = $path }
+        $ev = "$($d.Name) -> $path"
+
+        $hit = Get-PCCKeywordHit ("$($d.Name) $($d.DisplayName) " + (Get-PCCMatchText $path))
+        if ($hit) {
+            Set-PCCRowFlag $row $hit.Severity $hit.Label
+            Add-PCCFinding $hit.Severity 'Drivers' "Kernel driver name matches '$($hit.Match)'" $ev "$($hit.Label). State: $($d.State)."
+        }
+        if (Test-PCCUserPath $path) {
+            $sev = if ($running) { 'High' } else { 'Medium' }
+            Set-PCCRowFlag $row $sev 'Registered from a user folder.'
+            Add-PCCFinding $sev 'Drivers' 'Kernel driver registered from a user folder' $ev "Real drivers load from Windows\System32\drivers. State: $($d.State)."
+        }
+        if ($script:VulnDrivers.ContainsKey($file) -and ($running -or (Test-PCCUserPath $path))) {
+            $vd = $script:VulnDrivers[$file]
+            Set-PCCRowFlag $row $vd[0] $vd[1]
+            Add-PCCFinding $vd[0] 'Drivers' "Known abusable driver loaded: $file" $ev $vd[1]
+        }
+        if ($d.Name -in 'mouse', 'keyboard' -and $file -in 'mouse.sys', 'keyboard.sys') {
+            Set-PCCRowFlag $row 'Medium' 'Interception input driver: lets programs inject mouse/keyboard input.'
+        }
+        if ($running) {
+            $sig = Get-PCCSigner $path
+            $row.Signer = $sig.Signer
+            $row.Signature = $sig.Status
+            if ($sig.Status -ne 'Valid' -and $sig.Status -ne 'Unreadable' -and (Test-Path -LiteralPath $path)) {
+                Set-PCCRowFlag $row 'Medium' "Not validly signed ($($sig.Status))."
+                Add-PCCFinding 'Medium' 'Drivers' 'Running kernel driver is not validly signed' $ev "Signature status: $($sig.Status)."
+            }
+        }
+        if ($row.Flag -or ($running -and $row.Signer -notmatch '^Microsoft')) { $rows.Add($row) }
+    }
+    $script:Data.Drivers = Sort-PCCFlagged $rows
+}
+
+function Get-PCCRecycleBin {
+    $items = New-Object System.Collections.Generic.List[object]
+    $shell = New-Object -ComObject Shell.Application
+    $bin = $shell.Namespace(0xA)
+    foreach ($i in $bin.Items()) {
+        $from = ''; $deleted = $null
+        try { $from = [string]$i.ExtendedProperty('System.Recycle.DeletedFrom') } catch { }
+        try { $deleted = [datetime]$i.ExtendedProperty('System.Recycle.DateDeleted') } catch { }
+        $full = if ($from) { Join-Path $from $i.Name } else { $i.Name }
+        $row = [pscustomobject]@{ Deleted = $deleted; Name = $i.Name; From = $from; Flag = '' }
+        if ($i.Name -match '(?i)\.tlscan$') {
+            $row.Flag = 'Critical'
+            Add-PCCFinding 'Critical' 'Recycle Bin' 'Deleted TeleScan (.tlscan) file' $full 'Used to build DMA cheat card firmware.' $deleted
+        } else {
+            $hit = Get-PCCKeywordHit (Get-PCCMatchText $full)
+            if ($hit) {
+                $row.Flag = $hit.Severity
+                Add-PCCFinding $hit.Severity 'Recycle Bin' "Deleted file matches '$($hit.Match)'" $full $hit.Label $deleted
+            }
+        }
+        $items.Add($row)
+    }
+    [void][Runtime.InteropServices.Marshal]::ReleaseComObject($shell)
+    $script:Data.RecycleBin = @($items | Sort-Object @{ E = { if ($_.Flag) { $script:SevRank[$_.Flag] } else { 9 } } }, @{ E = 'Deleted'; Descending = $true })
+}
+
+# AI aimbots and colorbots: screen capture + object detection + input injection.
+function Get-PCCInputAndAimTools {
+    $hklm = [Microsoft.Win32.Registry]::LocalMachine
+    $info = [ordered]@{}
+
+    $mouseFilters = @(Get-PCCRegValue $hklm 'SYSTEM\CurrentControlSet\Control\Class\{4d36e96f-e325-11ce-bfc1-08002be10318}' 'UpperFilters')
+    $kbdFilters = @(Get-PCCRegValue $hklm 'SYSTEM\CurrentControlSet\Control\Class\{4d36e96b-e325-11ce-bfc1-08002be10318}' 'UpperFilters')
+    $info.MouseDriverFilters = ($mouseFilters | Where-Object { $_ }) -join ', '
+    $info.KeyboardDriverFilters = ($kbdFilters | Where-Object { $_ }) -join ', '
+    if ($mouseFilters -contains 'mouse' -or $kbdFilters -contains 'keyboard') {
+        $info.InterceptionDriver = 'INSTALLED'
+        $why = 'Lets programs inject mouse and keyboard input at driver level. Used by AI aimbots, colorbots and macro tools (and some remapping tools).'
+        Set-PCCKvFlag 'InputTools' 'InterceptionDriver' 'Medium' $why
+        Add-PCCFinding 'Medium' 'Input injection' 'Interception input driver installed' "mouse filters: $($info.MouseDriverFilters); keyboard filters: $($info.KeyboardDriverFilters)" $why
+    } else { $info.InterceptionDriver = 'not installed' }
+
+    $hostsPath = Join-Path $env:SystemRoot 'System32\drivers\etc\hosts'
+    $acRx = '(?i)battleye|easyanticheat|eac-cdn|vanguard|riotgames|riotcdn|faceit|esea|ubisoft|ubi\.com|uplay|activision|battle\.net|blizzard|epicgames|xigncode|nprotect|gameguard|ricochet|steampowered|valvesoftware|hoyoverse|mihoyo'
+    $blocked = @(Get-Content -LiteralPath $hostsPath -ErrorAction SilentlyContinue | Where-Object {
+        $_ -notmatch '^\s*#' -and $_ -match '^\s*(0\.0\.0\.0|127\.\d+\.\d+\.\d+|::1?)\s+(\S+)' -and $Matches[2] -match $acRx
+    })
+    $info.HostsFileGameBlocks = if ($blocked.Count) { "$($blocked.Count) entries" } else { 'none' }
+    if ($blocked.Count) {
+        $why = 'Blocking anti-cheat or game servers stops anti-cheat updates and reports, or lets cracked games run.'
+        Set-PCCKvFlag 'InputTools' 'HostsFileGameBlocks' 'Medium' $why
+        Add-PCCFinding 'Medium' 'Network tampering' 'Hosts file blocks anti-cheat or game servers' ((($blocked | Select-Object -First 3) | ForEach-Object { $_.Trim() }) -join ' | ') $why
+    }
+    $script:Data.InputTools = $info
+
+    $capRx = '^(bettercam|dxcam|d3dshot|mss|dxshot|windows_capture|zcam)$'
+    $infRx = '^(ultralytics|onnxruntime|onnxruntime_gpu|onnxruntime_directml|tensorrt|openvino|supervision|yolov5|torch)$'
+    $inpRx = '^(interception_python|interception|pydirectinput|pydirectinput_rgx|pynput|pyserial|makcu|kmnet|kmboxnet|pyarduino|hidapi|hid|pyautogui|mouse|keyboard)$'
+    $boxRx = '^(makcu|kmnet|kmboxnet|kmbox)$'
+
+    $sites = New-Object System.Collections.Generic.List[string]
+    foreach ($pattern in @(
+        "$env:LOCALAPPDATA\Programs\Python\Python*\Lib\site-packages"
+        "$env:APPDATA\Python\Python*\site-packages"
+        "$env:SystemDrive\Python*\Lib\site-packages"
+        "$env:ProgramFiles\Python*\Lib\site-packages"
+        "$env:USERPROFILE\anaconda3\Lib\site-packages"
+        "$env:USERPROFILE\miniconda3\Lib\site-packages"
+        "$env:USERPROFILE\anaconda3\envs\*\Lib\site-packages"
+        "$env:USERPROFILE\miniconda3\envs\*\Lib\site-packages"
+        "$env:LOCALAPPDATA\Packages\PythonSoftwareFoundation.Python.*\LocalCache\local-packages\Python*\site-packages"
+    )) {
+        foreach ($d in @(Get-Item -Path $pattern -ErrorAction SilentlyContinue)) { $sites.Add($d.FullName) }
+    }
+    foreach ($r in @(
+        @{ P = [Environment]::GetFolderPath('Desktop'); D = 3 }
+        @{ P = (Join-Path $env:USERPROFILE 'Downloads'); D = 3 }
+        @{ P = [Environment]::GetFolderPath('MyDocuments'); D = 3 }
+        @{ P = $env:USERPROFILE; D = 1 }
+    )) {
+        if (-not $r.P -or -not (Test-Path -LiteralPath $r.P)) { continue }
+        foreach ($cfg in @(Get-ChildItem -LiteralPath $r.P -Filter 'pyvenv.cfg' -File -Recurse -Depth $r.D -ErrorAction SilentlyContinue)) {
+            $sp = Join-Path $cfg.DirectoryName 'Lib\site-packages'
+            if (Test-Path -LiteralPath $sp) { $sites.Add($sp) }
+        }
+    }
+
+    $rows = New-Object System.Collections.Generic.List[object]
+    foreach ($sp in @($sites | Select-Object -Unique)) {
+        $pkgs = @(Get-ChildItem -LiteralPath $sp -Directory -Filter '*.dist-info' -ErrorAction SilentlyContinue |
+            ForEach-Object { ($_.Name -replace '-[^-]+\.dist-info$', '').ToLowerInvariant() -replace '-', '_' })
+        $cap = @($pkgs | Where-Object { $_ -match $capRx })
+        $inf = @($pkgs | Where-Object { $_ -match $infRx })
+        $inp = @($pkgs | Where-Object { $_ -match $inpRx })
+        $box = @($pkgs | Where-Object { $_ -match $boxRx })
+        $row = [pscustomobject]@{ Environment = $sp; Capture = $cap -join ', '; Detection = $inf -join ', '; Input = $inp -join ', '; Flag = ''; Reason = '' }
+        if ($box.Count) {
+            Set-PCCRowFlag $row 'High' "Library for driving a KMBox / MAKCU ($($box -join ', '))."
+            Add-PCCFinding 'High' 'AI aimbot / input box' 'Python library for controlling a KMBox / MAKCU is installed' "$sp : $($box -join ', ')" `
+                'These libraries exist to send mouse movement to a cheat input box.'
+        }
+        if ($cap.Count -and $inf.Count -and $inp.Count) {
+            Set-PCCRowFlag $row 'High' 'Screen capture + object detection + input injection: the AI aimbot recipe.'
+            Add-PCCFinding 'High' 'AI aimbot / input box' 'AI aimbot toolchain installed in one Python environment' "$sp : capture $($cap -join ', '); detection $($inf -join ', '); input $($inp -join ', ')" `
+                'Screen capture, object detection and mouse input in one environment is the recipe for an AI aimbot or colorbot. Each part alone is common.'
+        } elseif ($cap.Count -and $inf.Count) {
+            Set-PCCRowFlag $row 'Medium' 'Screen capture + object detection together.'
+            Add-PCCFinding 'Medium' 'AI aimbot / input box' 'Screen capture and object detection libraries installed together' "$sp : capture $($cap -join ', '); detection $($inf -join ', ')" `
+                'Half of an AI aimbot. Also used for legit computer-vision projects.'
+        }
+        if ($cap.Count -or $inf.Count -or $inp.Count) { $rows.Add($row) }
+    }
+    $script:Data.PythonTools = Sort-PCCFlagged $rows 'Environment'
+
+    # Detection models. YOLO saves its trained weights as best.pt; TensorRT
+    # .engine files are built for real-time inference.
+    $models = New-Object System.Collections.Generic.List[object]
+    $gameRx = '(?i)aim|yolo|(?<![a-z])best\.|r6|siege|valorant|cs2|csgo|fortnite|apex|warzone|overwatch|enemy|(?<![a-z])head|player'
+    foreach ($r in @(
+        @{ P = [Environment]::GetFolderPath('Desktop'); D = 4 }
+        @{ P = (Join-Path $env:USERPROFILE 'Downloads'); D = 4 }
+        @{ P = [Environment]::GetFolderPath('MyDocuments'); D = 4 }
+    )) {
+        if (-not $r.P -or -not (Test-Path -LiteralPath $r.P)) { continue }
+        foreach ($f in Get-ChildItem -LiteralPath $r.P -File -Recurse -Depth $r.D -Force -ErrorAction SilentlyContinue) {
+            if ($f.Extension -notin '.engine', '.onnx', '.pt', '.trt' -or $f.FullName -match '\\(site-packages|node_modules)\\') { continue }
+            $row = [pscustomobject]@{ Modified = $f.LastWriteTime; Path = $f.FullName; SizeMB = [math]::Round($f.Length / 1MB, 1); Flag = '' }
+            if ($f.Name -match $gameRx -or $f.DirectoryName -match $gameRx) {
+                $row.Flag = 'Medium'
+                Add-PCCFinding 'Medium' 'AI aimbot / input box' 'Object-detection model file that looks game-related' $f.FullName `
+                    'AI aimbots run a YOLO-style model (often named best.pt, or a .engine / .onnx export) trained to find players.' $f.LastWriteTime
+            } elseif ($f.Extension -in '.engine', '.trt') {
+                $row.Flag = 'Low'
+            }
+            $models.Add($row)
+        }
+    }
+    $script:Data.ModelFiles = @($models | Sort-Object Modified -Descending)
+}
+
+# HWID spoofers change the IDs anti-cheats ban by: SMBIOS UUID, MAC address,
+# disk serials, MachineGuid.
+function Get-PCCHwidTraces {
+    $hklm = [Microsoft.Win32.Registry]::LocalMachine
+    $h = [ordered]@{}
+    $uuid = [string](Get-CimInstance Win32_ComputerSystemProduct).UUID
+    $h.SmbiosUUID = $uuid
+    if ($uuid -match '^(0{8}-0{4}-0{4}-0{4}-0{12}|F{8}-F{4}-F{4}-F{4}-F{12})$') {
+        Set-PCCKvFlag 'Hwid' 'SmbiosUUID' 'Low' 'Blank UUID. HWID spoofers blank or randomize it; some cheap boards ship like this.'
+        Add-PCCFinding 'Low' 'HWID spoofing' 'Blank SMBIOS UUID' $uuid 'HWID spoofers blank or randomize it. Some cheap boards ship like this.'
+    }
+    $bb = Get-CimInstance Win32_BaseBoard
+    $h.BoardSerial = [string]$bb.SerialNumber
+    $h.MachineGuid = [string](Get-PCCRegValue $hklm 'SOFTWARE\Microsoft\Cryptography' 'MachineGuid')
+    $h.DiskSerials = (@(Get-CimInstance Win32_DiskDrive | ForEach-Object { "$($_.Model): $(([string]$_.SerialNumber).Trim())" }) -join '; ')
+
+    $netClass = 'SYSTEM\CurrentControlSet\Control\Class\{4d36e972-e325-11ce-bfc1-08002be10318}'
+    $over = New-Object System.Collections.Generic.List[string]
+    foreach ($sub in Get-PCCRegSubKeys $hklm $netClass) {
+        if ($sub -notmatch '^\d{4}$') { continue }
+        $na = Get-PCCRegValue $hklm "$netClass\$sub" 'NetworkAddress'
+        if ($na) { $over.Add("$(Get-PCCRegValue $hklm "$netClass\$sub" 'DriverDesc') = $na") }
+    }
+    $h.MacOverrides = if ($over.Count) { $over -join '; ' } else { 'none' }
+    if ($over.Count) {
+        $why = 'HWID spoofers change the MAC so a banned PC looks new. Some people also set it for network reasons.'
+        Set-PCCKvFlag 'Hwid' 'MacOverrides' 'Medium' $why
+        Add-PCCFinding 'Medium' 'HWID spoofing' 'Network adapter MAC address is manually overridden' ($over -join '; ') $why
+    }
+    $script:Data.Hwid = $h
 }
 
 function Get-PCCAccounts {
@@ -903,9 +1204,10 @@ function Get-PCCDeviceHistory {
                 'Normal after a hardware swap. A DMA card pulled before a check also shows up here.' $removed
         }
         $type = if ($isPci) { 'PCIe' } else { 'USB' }
-        $rows.Add([pscustomobject]@{ Name = $name; Type = $type; FirstSeen = $first; LastConnected = $last; Removed = $removed; Note = $note; ID = $id })
+        $flag = if (-not $note) { '' } elseif ($note -eq 'Xilinx FPGA' -or $hit) { 'Critical' } elseif ($note -eq 'FPGA vendor' -or $note -like 'FT601*') { 'High' } else { 'Low' }
+        $rows.Add([pscustomobject]@{ Name = $name; Type = $type; FirstSeen = $first; LastConnected = $last; Removed = $removed; Flag = $flag; Reason = $note; ID = $id })
     }
-    $script:Data.DeviceHistory = @($rows | Sort-Object @{ E = { if ($_.LastConnected) { $_.LastConnected } else { [datetime]::MinValue } } } -Descending)
+    $script:Data.DeviceHistory = Sort-PCCFlagged $rows @{ E = { if ($_.LastConnected) { $_.LastConnected } else { [datetime]::MinValue } }; Descending = $true }
 }
 
 # Cross-references the BIOS / Windows settings a DMA cheat needs (IOMMU off,
@@ -972,7 +1274,7 @@ function Get-PCCDmaProtection {
     $blocklist = Get-PCCRegValue $hklm 'SYSTEM\CurrentControlSet\Control\CI\Config' 'VulnerableDriverBlocklistEnable'
     $p.VulnerableDriverBlocklist = if ($blocklist -eq 0) { 'OFF' } else { 'on' }
     $vbsPolicy = Get-PCCRegValue $hklm 'SYSTEM\CurrentControlSet\Control\DeviceGuard' 'EnableVirtualizationBasedSecurity'
-    if ($vbsPolicy -eq 0) { $p.VbsPolicy = 'disabled in registry' }
+    if ($vbsPolicy -eq 0 -and $p.VirtualizationBasedSecurity -eq 'off') { $p.VbsPolicy = 'disabled in registry' }
     if ($script:IsAdmin) {
         $bcd = (& bcdedit.exe /enum '{current}' 2>$null) -join "`n"
         if ($bcd -match '(?im)^hypervisorlaunchtype\s+(\S+)') { $p.HypervisorLaunch = $Matches[1] }
@@ -1027,6 +1329,24 @@ function Get-PCCDmaProtection {
                 'With the IOMMU off, any PCIe card can read all memory, which DMA cheats rely on. Many boards ship with it off.'
         }
     }
+    if ($iommu -eq 'OFF') { Set-PCCKvFlag 'DmaProtection' 'IOMMU' 'Medium' 'Suspicious when OFF: a DMA card can only read game memory freely with the IOMMU off. FACEIT and Vanguard require it ON.' }
+    if ($p.VirtualizationBasedSecurity -eq 'off') { Set-PCCKvFlag 'DmaProtection' 'VirtualizationBasedSecurity' 'Low' 'Mildly suspicious when OFF: part of the anti-cheat security baseline. Often off for FPS.' }
+    if ($p.MemoryIntegrity -eq 'off') { Set-PCCKvFlag 'DmaProtection' 'MemoryIntegrity' 'Low' 'Mildly suspicious when OFF: blocks most kernel cheats. Often off for FPS.' }
+    if ($p.SecureBoot -eq 'OFF') { Set-PCCKvFlag 'DmaProtection' 'SecureBoot' 'Medium' 'Suspicious when OFF: boot-level (EFI) cheats need it off. FACEIT and Vanguard require it ON.' }
+    if ($ft -eq 1) {
+        $why = 'Legacy / CSM boot rules out Secure Boot. Unusual on a modern PC.'
+        Set-PCCKvFlag 'DmaProtection' 'BootMode' 'Medium' $why
+        Add-PCCFinding 'Medium' 'Boot security' 'PC boots in legacy BIOS (CSM) mode' 'GetFirmwareType = BIOS' $why
+    }
+    if ($p.TPM -eq 'OFF / missing') {
+        $why = 'Suspicious when OFF: FACEIT and Vanguard require TPM 2.0, and HWID spoofers turn it off to dodge TPM-based bans.'
+        Set-PCCKvFlag 'DmaProtection' 'TPM' 'Low' $why
+        Add-PCCFinding 'Low' 'Boot security' 'TPM is off or missing' 'Get-Tpm' $why
+    }
+    if ($policy -eq 2) { Set-PCCKvFlag 'DmaProtection' 'DmaDevicePolicy' 'Medium' 'Suspicious when ALLOW ALL: set on purpose to let DMA-capable devices run.' }
+    if ($blocklist -eq 0) { Set-PCCKvFlag 'DmaProtection' 'VulnerableDriverBlocklist' 'Medium' 'Suspicious when OFF: cheat driver loaders need it off.' }
+    if ($p.DEP -match '(?i)AlwaysOff') { Set-PCCKvFlag 'DmaProtection' 'DEP' 'Medium' 'Suspicious when AlwaysOff.' }
+    $p.ReadingGuide = 'IOMMU, Secure Boot, TPM, VBS and Memory Integrity are suspicious when OFF. CPU virtualization is neutral (on or off). Kernel DMA Protection off is normal on desktops.'
     $script:Data.DmaProtection = $p
 }
 
@@ -1290,7 +1610,7 @@ function ConvertTo-PCCTable {
     foreach ($c in $Columns) { [void]$sb.Append('<th>' + (ConvertTo-PCCHtmlEncoded $c) + '</th>') }
     [void]$sb.Append('</tr></thead><tbody>')
     foreach ($r in $Rows) {
-        [void]$sb.Append('<tr>')
+        if ($r.Flag) { [void]$sb.Append("<tr class=""row-$($r.Flag)"">") } else { [void]$sb.Append('<tr>') }
         foreach ($c in $Columns) {
             $v = $r.$c
             if ($v -is [datetime]) { $v = $v.ToString('yyyy-MM-dd HH:mm') }
@@ -1314,12 +1634,17 @@ function ConvertTo-PCCTable {
 }
 
 function ConvertTo-PCCKeyValue {
-    param($Map)
+    param($Map, $Flags = $null)
     if (-not $Map) { return '<p class="empty">Not collected.</p>' }
     $sb = New-Object System.Text.StringBuilder
     [void]$sb.Append('<dl class="kv">')
     foreach ($k in $Map.Keys) {
-        [void]$sb.Append('<dt>' + (ConvertTo-PCCHtmlEncoded $k) + '</dt><dd>' + (ConvertTo-PCCHtmlEncoded $Map[$k]) + '</dd>')
+        $extra = ''
+        if ($Flags -and $Flags[$k]) {
+            $fl = $Flags[$k]
+            $extra = " <span class=""sev s-$($fl.Severity)"">$($fl.Severity)</span><div class=""why"">" + (ConvertTo-PCCHtmlEncoded $fl.Why) + '</div>'
+        }
+        [void]$sb.Append('<dt>' + (ConvertTo-PCCHtmlEncoded $k) + '</dt><dd>' + (ConvertTo-PCCHtmlEncoded $Map[$k]) + $extra + '</dd>')
     }
     [void]$sb.Append('</dl>')
     return $sb.ToString()
@@ -1332,12 +1657,18 @@ function New-PCCHtml {
     foreach ($s in 'Critical', 'High', 'Medium', 'Low') {
         $counts += "<div class=""cnt""><span class=""sev s-$s"">$s</span><b>$($Summary.Counts[$s])</b></div>"
     }
-    $section = {
-        param($title, $body, [bool]$open = $true)
-        $o = if ($open) { ' open' } else { '' }
-        "<details$o><summary>$(ConvertTo-PCCHtmlEncoded $title)</summary>$body</details>"
-    }
     $d = $script:Data
+    $kvf = if ($d.KvFlags) { $d.KvFlags } else { @{} }
+    # Sections with flagged rows or settings say how many and start open.
+    $section = {
+        param($title, $body, $rows = $null, [string]$kv = '', [bool]$open = $false)
+        $n = @($rows | Where-Object { $_.Flag }).Count
+        if ($kv -and $kvf[$kv]) { $n += @($kvf[$kv].Keys).Count }
+        $badge = ''
+        if ($n -gt 0) { $badge = " <span class=""fl"">$n flagged</span>"; $open = $true }
+        $o = if ($open) { ' open' } else { '' }
+        "<details$o><summary>$(ConvertTo-PCCHtmlEncoded $title)$badge</summary>$body</details>"
+    }
     $notes = ''
     if (-not $script:IsAdmin) {
         $notes += '<p class="note">Ran without administrator rights. BAM, Prefetch, boot settings, Security log and Defender exclusions were skipped, so this report is incomplete.</p>'
@@ -1349,23 +1680,25 @@ function New-PCCHtml {
     if ($d.PrefetchCount) { $prefetchInfo = "<p class=""muted"">Prefetch: $($d.PrefetchCount) files, oldest $($d.PrefetchOldest).</p>" }
 
     $body = @(
-        (& $section "Findings ($($Findings.Count))" (ConvertTo-PCCTable $Findings @('Severity', 'Category', 'Title', 'Evidence', 'When', 'Why') 'No findings.'))
-        (& $section "Programs run in the last $($script:Days) days ($(@($d.Timeline).Count))" ($prefetchInfo + (ConvertTo-PCCTable $d.Timeline @('LastRun', 'Program', 'Sources', 'OnDisk', 'Signer', 'Flag'))) $false)
-        (& $section 'Flagged files on disk' (ConvertTo-PCCTable $d.Files @('Modified', 'Path', 'SizeKB')) $false)
-        (& $section "Recycle Bin ($(@($d.RecycleBin).Count))" (ConvertTo-PCCTable $d.RecycleBin @('Deleted', 'Name', 'From') 'Empty.') $false)
-        (& $section "Downloads and opened files ($(@($d.Downloads).Count))" (ConvertTo-PCCTable $d.Downloads @('When', 'File', 'Source', 'Origin', 'OnDisk', 'Flag')) $false)
-        (& $section "Registry history: Run box, Explorer paths, dialogs ($(@($d.RegistryHistory).Count))" (ConvertTo-PCCTable $d.RegistryHistory @('Source', 'Entry', 'Detail', 'Flag')) $false)
-        (& $section 'DMA protection (BIOS / firmware)' (ConvertTo-PCCKeyValue $d.DmaProtection) $false)
-        (& $section "Hardware connected before, unplugged now ($(@($d.DeviceHistory).Count))" (ConvertTo-PCCTable $d.DeviceHistory @('Name', 'Type', 'FirstSeen', 'LastConnected', 'Removed', 'Note', 'ID')) $false)
-        (& $section 'Boot and trace settings' (ConvertTo-PCCKeyValue $d.BootSecurity) $false)
-        (& $section 'Defender' ((ConvertTo-PCCKeyValue $d.Defender) + '<h4>Exclusions</h4>' + (ConvertTo-PCCTable $d.DefenderExclusions @('Type', 'Value') 'None.') + '<h4>Detections</h4>' + (ConvertTo-PCCTable $d.DefenderDetections @('When', 'Threat', 'Path') 'None.')) $false)
-        (& $section "Non-Microsoft kernel drivers running ($(@($d.Drivers).Count))" (ConvertTo-PCCTable $d.Drivers @('Name', 'DisplayName', 'Signer', 'Signature', 'Path')) $false)
-        (& $section "PCIe devices ($(@($d.Pci).Count))" (ConvertTo-PCCTable $d.Pci @('Name', 'Vendor', 'Device', 'Driver', 'Problem', 'ID')) $false)
-        (& $section "USB devices ($(@($d.Usb).Count), $($d.MouseCount) mice)" (ConvertTo-PCCTable $d.Usb @('Name', 'VID', 'PID', 'Note', 'ID')) $false)
-        (& $section 'Monitors' (ConvertTo-PCCTable $d.Monitors @('Name', 'Maker', 'ID')) $false)
-        (& $section 'Game accounts on this PC' (ConvertTo-PCCTable $d.Accounts @('Game', 'Account', 'Detail', 'Link') 'None found.') $false)
-        (& $section 'System' (ConvertTo-PCCKeyValue $d.System) $false)
-        (& $section 'Checks that could not run' (ConvertTo-PCCTable $script:StepErrors.ToArray() @('Check', 'Error') 'All checks ran.') $false)
+        (& $section "Findings ($($Findings.Count))" (ConvertTo-PCCTable $Findings @('Severity', 'Category', 'Title', 'Evidence', 'When', 'Why') 'No findings.') $null '' $true)
+        (& $section "Programs run in the last $($script:Days) days ($(@($d.Timeline).Count))" ($prefetchInfo + (ConvertTo-PCCTable $d.Timeline @('LastRun', 'Program', 'Sources', 'OnDisk', 'Signer', 'Flag'))) $d.Timeline)
+        (& $section 'Flagged files on disk' (ConvertTo-PCCTable $d.Files @('Modified', 'Path', 'SizeKB')))
+        (& $section "Recycle Bin ($(@($d.RecycleBin).Count))" (ConvertTo-PCCTable $d.RecycleBin @('Deleted', 'Name', 'From', 'Flag') 'Empty.') $d.RecycleBin)
+        (& $section "Downloads and opened files ($(@($d.Downloads).Count))" (ConvertTo-PCCTable $d.Downloads @('When', 'File', 'Source', 'Origin', 'OnDisk', 'Flag')) $d.Downloads)
+        (& $section "Registry history: Run box, Explorer paths, dialogs ($(@($d.RegistryHistory).Count))" (ConvertTo-PCCTable $d.RegistryHistory @('Source', 'Entry', 'Detail', 'Flag')) $d.RegistryHistory)
+        (& $section 'DMA protection (BIOS / firmware)' (ConvertTo-PCCKeyValue $d.DmaProtection $kvf['DmaProtection']) $null 'DmaProtection')
+        (& $section "Hardware connected before, unplugged now ($(@($d.DeviceHistory).Count))" (ConvertTo-PCCTable $d.DeviceHistory @('Name', 'Type', 'FirstSeen', 'LastConnected', 'Removed', 'Flag', 'Reason', 'ID')) $d.DeviceHistory)
+        (& $section 'Input injection, AI aimbot tools, hosts file' ((ConvertTo-PCCKeyValue $d.InputTools $kvf['InputTools']) + '<h4>Python environments with capture / detection / input packages</h4>' + (ConvertTo-PCCTable $d.PythonTools @('Environment', 'Capture', 'Detection', 'Input', 'Flag', 'Reason') 'None.') + '<h4>Object-detection model files</h4>' + (ConvertTo-PCCTable $d.ModelFiles @('Modified', 'Path', 'SizeMB', 'Flag') 'None.')) @(@($d.PythonTools) + @($d.ModelFiles)) 'InputTools')
+        (& $section 'Hardware IDs (spoofer traces)' (ConvertTo-PCCKeyValue $d.Hwid $kvf['Hwid']) $null 'Hwid')
+        (& $section 'Boot and trace settings' (ConvertTo-PCCKeyValue $d.BootSecurity $kvf['BootSecurity']) $null 'BootSecurity')
+        (& $section 'Defender' ((ConvertTo-PCCKeyValue $d.Defender) + '<h4>Exclusions</h4>' + (ConvertTo-PCCTable $d.DefenderExclusions @('Type', 'Value') 'None.') + '<h4>Detections</h4>' + (ConvertTo-PCCTable $d.DefenderDetections @('When', 'Threat', 'Path') 'None.')))
+        (& $section "Kernel drivers: non-Microsoft running, plus anything flagged ($(@($d.Drivers).Count))" (ConvertTo-PCCTable $d.Drivers @('Name', 'DisplayName', 'State', 'Signer', 'Signature', 'Flag', 'Reason', 'Path')) $d.Drivers)
+        (& $section "PCIe devices ($(@($d.Pci).Count))" (ConvertTo-PCCTable $d.Pci @('Name', 'Class', 'Link', 'Driver', 'Flag', 'Reason', 'ID')) $d.Pci)
+        (& $section "USB devices ($(@($d.Usb).Count), $($d.MouseCount) mice)" (ConvertTo-PCCTable $d.Usb @('Name', 'VID', 'PID', 'Flag', 'Reason', 'ID')) $d.Usb)
+        (& $section "Monitors ($(@($d.Monitors).Count))" (ConvertTo-PCCTable $d.Monitors @('Name', 'Maker', 'Serial', 'Connection', 'Flag', 'Reason', 'ID')) $d.Monitors)
+        (& $section 'Game accounts on this PC' (ConvertTo-PCCTable $d.Accounts @('Game', 'Account', 'Detail', 'Link') 'None found.'))
+        (& $section 'System' (ConvertTo-PCCKeyValue $d.System))
+        (& $section 'Checks that could not run' (ConvertTo-PCCTable $script:StepErrors.ToArray() @('Check', 'Error') 'All checks ran.'))
     ) -join "`n"
 
     $title = "PC Check - $env:COMPUTERNAME - $($Summary.Generated)"
@@ -1393,6 +1726,8 @@ th{color:var(--muted);font-weight:600;white-space:nowrap}td{word-break:break-wor
 .s-Critical{background:var(--crit);color:#fff}.s-High{background:var(--high);color:#1a0d00}.s-Medium{background:var(--med);color:#1d1600}
 .s-Low{background:#22304d;color:var(--low)}.s-Info{background:#2a2e35;color:var(--muted)}.warn{color:var(--high);font-weight:600}
 .kv{display:grid;grid-template-columns:max-content 1fr;gap:6px 18px;margin:0}.kv dt{color:var(--muted)}.kv dd{margin:0}
+.why{color:var(--muted);font-size:12px;margin-top:2px}.fl{display:inline-block;margin-left:8px;padding:1px 8px;border-radius:999px;background:#3a1d0f;color:var(--high);font-size:12px}
+tr.row-Critical td{background:rgba(255,77,94,.12)}tr.row-High td{background:rgba(255,138,61,.10)}tr.row-Medium td{background:rgba(242,201,76,.07)}tr.row-Low td{background:rgba(122,162,247,.06)}
 a{color:var(--low)}footer{margin-top:28px;color:var(--muted);font-size:12px}
 </style></head><body><main>
 <h1>PC Check Pro report</h1>
@@ -1467,6 +1802,8 @@ function Invoke-PCCheckPro {
     Write-Host '   - Hardware plugged in before, BIOS security settings (IOMMU / VT-d, VBS, Secure Boot)' -ForegroundColor Gray
     Write-Host '   - Download history from browsers and Windows (file names and the sites they came from)' -ForegroundColor Gray
     Write-Host '   - Run box and Explorer address bar history' -ForegroundColor Gray
+    Write-Host '   - Input drivers, Python packages and model files used by AI aimbots, hosts file' -ForegroundColor Gray
+    Write-Host '   - Hardware IDs (SMBIOS UUID, MAC overrides, disk serials)' -ForegroundColor Gray
     Write-Host '   - Event logs (Defender detections, log clearing), Steam / R6 account IDs' -ForegroundColor Gray
     Write-Host "  The report is saved to: $OutDir" -ForegroundColor Gray
     if (-not $NoUpload) {
@@ -1510,6 +1847,8 @@ function Invoke-PCCheckPro {
     Invoke-PCCStep 'PCIe / USB / monitors' { Get-PCCHardware }
     Invoke-PCCStep 'Hardware connected before (unplugged now)' { Get-PCCDeviceHistory }
     Invoke-PCCStep 'Downloads and registry history' { Get-PCCDownloads }
+    Invoke-PCCStep 'Input injection / AI aimbot tools' { Get-PCCInputAndAimTools }
+    Invoke-PCCStep 'Hardware IDs (spoofer traces)' { Get-PCCHwidTraces }
     Invoke-PCCStep 'DMA protection (BIOS / firmware cross-check)' { Get-PCCDmaProtection }
     Invoke-PCCStep 'Game accounts' { Get-PCCAccounts }
 

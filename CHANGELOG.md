@@ -1,5 +1,18 @@
 # Changelog
 
+## [3.3.0] - 2026-11-30
+
+### Added
+- Row-level flags with a reason in every evidence section. Sections with flagged rows or settings show a count and open automatically. Flagged rows are highlighted and sorted to the top.
+- PCIe: class, link speed and a "does it do its job" check. A network controller with no working network adapter, or an NVMe controller with no drive, is flagged as a likely disguised DMA card. Blank subsystem IDs are also flagged.
+- USB: the MAKCU control port ID (WCH CH343, 1A86:55D3) is flagged, and a serial control chip that is the same physical device as a mouse is flagged High (the KMBox / Makcu pattern).
+- Monitors: connection type and serial, displays with no model name, and two displays reporting the same identity (a copied EDID).
+- BIOS and boot settings: each one says whether it is suspicious when on or off. IOMMU, Secure Boot, TPM, VBS and Memory Integrity are suspicious when OFF; test-signing and kernel debug when ON. Secure Boot off, legacy (CSM) boot and TPM off now raise findings.
+- AI aimbot / colorbot traces: the Interception input driver, Python environments that combine screen capture, object detection and input libraries, KMBox / MAKCU control libraries, and game-related detection models (best.pt, .engine, .onnx).
+- Hosts file entries that block anti-cheat or game servers.
+- HWID spoofer traces: blank SMBIOS UUID and manually overridden MAC addresses, with board serial, MachineGuid and disk serials listed.
+- New name rules: fuser brands (Dichen), DMA card brands, SMBIOS editors (AMIDEWIN, DMIEdit), the Clumsy lag switch and WinDivert, EDID / firmware tools (Monitor Asset Manager, Vivado, OpenOCD), trace cleaners (USBOblivion, PrivaZer, BleachBit), MAC changers, Cronus / reWASD, and colorbots.
+
 ## [3.2.0] - 2026-11-30
 
 ### Added

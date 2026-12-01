@@ -55,6 +55,8 @@ tr:last-child td{border-bottom:0}th{color:var(--muted);font-weight:600;white-spa
 .s-Medium{background:var(--med);color:#1d1600}.s-REVIEW,.s-Low{background:#22304d;color:var(--low)}.s-CLEAN{background:#123322;color:var(--ok)}
 .s-Info{background:#2a2e35;color:var(--muted)}.warn{color:var(--high);font-weight:600}
 .kv{display:grid;grid-template-columns:max-content 1fr;gap:6px 18px;margin:0}.kv dt{color:var(--muted)}.kv dd{margin:0}
+.why{color:var(--muted);font-size:12px;margin-top:2px}.fl{display:inline-block;margin-left:8px;padding:1px 8px;border-radius:999px;background:#3a1d0f;color:var(--high);font-size:12px}
+tr.row-Critical td{background:rgba(255,77,94,.12)}tr.row-High td{background:rgba(255,138,61,.10)}tr.row-Medium td{background:rgba(242,201,76,.07)}tr.row-Low td{background:rgba(122,162,247,.06)}
 h1 .code{font-size:20px}
 .code{font:600 13px ui-monospace,Consolas,monospace;letter-spacing:.08em}
 input,button{font:inherit;color:var(--text);background:#0f1216;border:1px solid var(--line);border-radius:8px;padding:8px 12px}
@@ -65,15 +67,19 @@ footer{margin-top:28px;color:var(--muted);font-size:12px}
 </style></head><body><main>${body}</main></body></html>`;
 }
 
+const SEVS = new Set(['Critical', 'High', 'Medium', 'Low', 'Info']);
+const asArray = (x) => (Array.isArray(x) ? x : x ? [x] : []);
+
 export function table(rows, columns, empty = 'Nothing found.') {
-  rows = Array.isArray(rows) ? rows : rows ? [rows] : [];
+  rows = asArray(rows);
   if (rows.length === 0) return `<p class="empty">${esc(empty)}</p>`;
   const head = columns.map((c) => `<th>${esc(c)}</th>`).join('');
-  const body = rows.map((r) => '<tr>' + columns.map((c) => cell(c, r?.[c])).join('') + '</tr>').join('');
+  const body = rows.map((r) => {
+    const flag = SEVS.has(r?.Flag) ? ` class="row-${r.Flag}"` : '';
+    return `<tr${flag}>` + columns.map((c) => cell(c, r?.[c])).join('') + '</tr>';
+  }).join('');
   return `<div class="tw"><table><thead><tr>${head}</tr></thead><tbody>${body}</tbody></table></div>`;
 }
-
-const SEVS = new Set(['Critical', 'High', 'Medium', 'Low', 'Info']);
 
 function cell(col, v) {
   const s = fmtValue(v);
@@ -86,28 +92,40 @@ function cell(col, v) {
   return `<td>${esc(s)}</td>`;
 }
 
-export function keyValue(obj) {
+export function keyValue(obj, flags = null) {
   if (!obj || typeof obj !== 'object') return '<p class="empty">Not collected.</p>';
-  return '<dl class="kv">' + Object.entries(obj).map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(fmtValue(v))}</dd>`).join('') + '</dl>';
+  return '<dl class="kv">' + Object.entries(obj).map(([k, v]) => {
+    const f = flags && typeof flags === 'object' ? flags[k] : null;
+    const extra = f && SEVS.has(f.Severity) ? ` <span class="sev s-${f.Severity}">${f.Severity}</span><div class="why">${esc(f.Why)}</div>` : '';
+    return `<dt>${esc(k)}</dt><dd>${esc(fmtValue(v))}${extra}</dd>`;
+  }).join('') + '</dl>';
 }
 
-export function section(title, body, open = false) {
-  return `<details${open ? ' open' : ''}><summary>${esc(title)}</summary>${body}</details>`;
+// Sections with flagged rows or settings say how many and start open.
+export function section(title, body, { rows = null, kvFlags = null, open = false } = {}) {
+  let n = asArray(rows).filter((r) => SEVS.has(r?.Flag)).length;
+  if (kvFlags && typeof kvFlags === 'object') n += Object.keys(kvFlags).length;
+  const badge = n ? ` <span class="fl">${n} flagged</span>` : '';
+  return `<details${open || n ? ' open' : ''}><summary>${esc(title)}${badge}</summary>${body}</details>`;
 }
 
-const count = (x) => (Array.isArray(x) ? x.length : x ? 1 : 0);
+const count = (x) => asArray(x).length;
 
 export function renderReport(meta, r) {
   const s = r.Summary || {};
   const d = r.Evidence || {};
   const sys = d.System || {};
-  const findings = Array.isArray(r.Findings) ? r.Findings : r.Findings ? [r.Findings] : [];
+  const kv = d.KvFlags || {};
+  const findings = asArray(r.Findings);
   const verdict = ['FLAGGED', 'SUSPICIOUS', 'REVIEW', 'CLEAN'].includes(s.Verdict) ? s.Verdict : 'REVIEW';
   const counts = ['Critical', 'High', 'Medium', 'Low']
     .map((k) => `<div class="cnt"><span class="sev s-${k}">${k}</span><b>${esc(parseInt(s.Counts?.[k], 10) || 0)}</b></div>`).join('');
   const defender = keyValue(d.Defender) + '<h4>Exclusions</h4>' + table(d.DefenderExclusions, ['Type', 'Value'], 'None.') +
     '<h4>Detections</h4>' + table(d.DefenderDetections, ['When', 'Threat', 'Path'], 'None.');
   const prefetch = d.PrefetchCount ? `<p class="muted">Prefetch: ${esc(d.PrefetchCount)} files, oldest ${esc(d.PrefetchOldest)}.</p>` : '';
+  const tools = keyValue(d.InputTools, kv.InputTools) +
+    '<h4>Python environments with capture / detection / input packages</h4>' + table(d.PythonTools, ['Environment', 'Capture', 'Detection', 'Input', 'Flag', 'Reason'], 'None.') +
+    '<h4>Object-detection model files</h4>' + table(d.ModelFiles, ['Modified', 'Path', 'SizeMB', 'Flag'], 'None.');
 
   const body = `
 <div class="bar"><a href="/">&larr; All reports</a><a href="/r/${esc(meta.code)}?format=json">Download JSON</a></div>
@@ -115,20 +133,22 @@ export function renderReport(meta, r) {
 <div class="muted">${esc(sys.Computer)} &middot; ${esc(sys.User)} &middot; scanned ${esc(s.Generated)} (player's clock) &middot; uploaded ${esc(fmtDate(meta.date))} &middot; ${esc(s.Tool)} &middot; ${esc(s.Seconds)}s</div>
 ${s.Admin ? '' : '<p class="note">Ran without administrator rights. BAM, Prefetch, boot settings, Security log and Defender exclusions were skipped, so this report is incomplete.</p>'}
 <div class="top"><div class="verdict"><span class="muted">Verdict</span><b class="v-${verdict}">${verdict}</b><span class="muted">${esc(s.VerdictText)}</span></div><div class="counts">${counts}</div></div>
-${section(`Findings (${findings.length})`, table(findings, ['Severity', 'Category', 'Title', 'Evidence', 'When', 'Why'], 'No findings.'), true)}
-${section(`Programs run (${count(d.Timeline)})`, prefetch + table(d.Timeline, ['LastRun', 'Program', 'Sources', 'OnDisk', 'Signer', 'Flag']))}
+${section(`Findings (${findings.length})`, table(findings, ['Severity', 'Category', 'Title', 'Evidence', 'When', 'Why'], 'No findings.'), { open: true })}
+${section(`Programs run (${count(d.Timeline)})`, prefetch + table(d.Timeline, ['LastRun', 'Program', 'Sources', 'OnDisk', 'Signer', 'Flag']), { rows: d.Timeline })}
 ${section('Flagged files on disk', table(d.Files, ['Modified', 'Path', 'SizeKB']))}
-${section(`Recycle Bin (${count(d.RecycleBin)})`, table(d.RecycleBin, ['Deleted', 'Name', 'From'], 'Empty.'))}
-${section(`Downloads and opened files (${count(d.Downloads)})`, table(d.Downloads, ['When', 'File', 'Source', 'Origin', 'OnDisk', 'Flag']))}
-${section(`Registry history: Run box, Explorer paths, dialogs (${count(d.RegistryHistory)})`, table(d.RegistryHistory, ['Source', 'Entry', 'Detail', 'Flag']))}
-${section('DMA protection (BIOS / firmware)', keyValue(d.DmaProtection))}
-${section(`Hardware connected before, unplugged now (${count(d.DeviceHistory)})`, table(d.DeviceHistory, ['Name', 'Type', 'FirstSeen', 'LastConnected', 'Removed', 'Note', 'ID']))}
-${section('Boot and trace settings', keyValue(d.BootSecurity))}
+${section(`Recycle Bin (${count(d.RecycleBin)})`, table(d.RecycleBin, ['Deleted', 'Name', 'From', 'Flag'], 'Empty.'), { rows: d.RecycleBin })}
+${section(`Downloads and opened files (${count(d.Downloads)})`, table(d.Downloads, ['When', 'File', 'Source', 'Origin', 'OnDisk', 'Flag']), { rows: d.Downloads })}
+${section(`Registry history: Run box, Explorer paths, dialogs (${count(d.RegistryHistory)})`, table(d.RegistryHistory, ['Source', 'Entry', 'Detail', 'Flag']), { rows: d.RegistryHistory })}
+${section('DMA protection (BIOS / firmware)', keyValue(d.DmaProtection, kv.DmaProtection), { kvFlags: kv.DmaProtection })}
+${section(`Hardware connected before, unplugged now (${count(d.DeviceHistory)})`, table(d.DeviceHistory, ['Name', 'Type', 'FirstSeen', 'LastConnected', 'Removed', 'Flag', 'Reason', 'ID']), { rows: d.DeviceHistory })}
+${section('Input injection, AI aimbot tools, hosts file', tools, { rows: [...asArray(d.PythonTools), ...asArray(d.ModelFiles)], kvFlags: kv.InputTools })}
+${section('Hardware IDs (spoofer traces)', keyValue(d.Hwid, kv.Hwid), { kvFlags: kv.Hwid })}
+${section('Boot and trace settings', keyValue(d.BootSecurity, kv.BootSecurity), { kvFlags: kv.BootSecurity })}
 ${section('Defender', defender)}
-${section(`Non-Microsoft kernel drivers running (${count(d.Drivers)})`, table(d.Drivers, ['Name', 'DisplayName', 'Signer', 'Signature', 'Path']))}
-${section(`PCIe devices (${count(d.Pci)})`, table(d.Pci, ['Name', 'Vendor', 'Device', 'Driver', 'Problem', 'ID']))}
-${section(`USB devices (${count(d.Usb)}, ${esc(d.MouseCount ?? '?')} mice)`, table(d.Usb, ['Name', 'VID', 'PID', 'Note', 'ID']))}
-${section('Monitors', table(d.Monitors, ['Name', 'Maker', 'ID']))}
+${section(`Kernel drivers: non-Microsoft running, plus anything flagged (${count(d.Drivers)})`, table(d.Drivers, ['Name', 'DisplayName', 'State', 'Signer', 'Signature', 'Flag', 'Reason', 'Path']), { rows: d.Drivers })}
+${section(`PCIe devices (${count(d.Pci)})`, table(d.Pci, ['Name', 'Class', 'Link', 'Driver', 'Flag', 'Reason', 'ID']), { rows: d.Pci })}
+${section(`USB devices (${count(d.Usb)}, ${esc(d.MouseCount ?? '?')} mice)`, table(d.Usb, ['Name', 'VID', 'PID', 'Flag', 'Reason', 'ID']), { rows: d.Usb })}
+${section(`Monitors (${count(d.Monitors)})`, table(d.Monitors, ['Name', 'Maker', 'Serial', 'Connection', 'Flag', 'Reason', 'ID']), { rows: d.Monitors })}
 ${section('Game accounts on this PC', table(d.Accounts, ['Game', 'Account', 'Detail', 'Link'], 'None found.'))}
 ${section('System', keyValue(sys))}
 ${section('Checks that could not run', table(r.SkippedChecks, ['Check', 'Error'], 'All checks ran.'))}
